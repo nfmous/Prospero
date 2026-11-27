@@ -7,4 +7,7 @@ new Function(expanded);
 const shell = source.match(/let shell_html = r##"([\s\S]*?)"##;/);
 if (!shell) throw new Error('Shell HTML not found');
 for (const [, script] of shell[1].matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(script);
+const trace = fs.readFileSync('src/dev_trace.rs', 'utf8').match(/const SCRIPT:&str=r#"([\s\S]*?)"#;/);
+if (!trace) throw new Error('Development trace script not found');
+new Function(trace[1].replaceAll('__SESSION_ID__', '1'));
 console.log('Embedded JavaScript syntax OK');

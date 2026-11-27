@@ -49,7 +49,20 @@ cargo fetch
 pwsh -File .\tools\build_release.ps1 -GitHubRepo owner/repository
 ```
 
-The distributable is `dist\Prospero.exe`. Omit `-GitHubRepo` for a local build with release checks disabled. For development, run `cargo run --bin prospero` or `pwsh -File .\live.ps1`. The developer build runs in place rather than opening the installer.
+The distributable is `dist\Prospero.exe`. Omit `-GitHubRepo` for a local build with release checks disabled.
+
+### Local development build
+
+```powershell
+pwsh -File .\tools\build_dev.ps1 -Check
+.\dev\Prospero.exe
+```
+
+This builds a separate `dev\Prospero.exe` and runs the Rust and embedded JavaScript checks. The dev app uses its own `dev\data` and `dev\sounds`, so testing does not change an installed copy or the release build. Omit `-Check` for a faster rebuild. Run `pwsh -File .\live.ps1` to rebuild and restart the dev app when Rust source files change.
+
+The dev build also appends trade-result, request, and live-stream events to `dev\data\trade-trace.jsonl`. Each event includes UTC time, trade window, and live or standard source. Request events include status, duration, and available rate-limit headers; stream events show connections, errors, closes, and message sizes. To compare windows minute by minute, run `node .\tools\analyze_trade_trace.js`. This trace stays local under the Git-ignored `dev` folder and grows as searches run.
+
+The workflow for changes is **build and test locally → review the diff → request consent to commit → request consent to push or publish a release**. The dev build and its data are ignored by Git.
 
 ## Project layout
 
@@ -61,5 +74,6 @@ The distributable is `dist\Prospero.exe`. Omit `-GitHubRepo` for a local build w
 | `sounds/` | Sounds embedded into the application and extracted for users |
 | `data/currency_ids.json` | Static item names and IDs used with exchange data; see [data/README.md](data/README.md) for attribution |
 | `tools/build_release.ps1` | Builds a single `Prospero.exe` with the updater embedded |
+| `tools/build_dev.ps1` | Builds and checks the isolated local development app |
 
 This project is an independent Path of Exile trade companion. Path of Exile trade pages and exchange data are provided by Grinding Gear Games.

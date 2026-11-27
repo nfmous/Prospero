@@ -1,0 +1,11 @@
+# Changelog
+
+## 0.2.0 — 2026-11-27
+
+- Added a shared fetch budget and scheduler for all trade searches. Prospero spaces trade fetches and keeps its own traffic below 20 requests per rolling minute, with a five-minute safety margin.
+- Added a queue that rotates between busy searches instead of dropping requests. When the trade server returns `Retry-After`, pending fetches wait for the server's pause to end.
+- Added a live **Current Rate per Minute** meter at the bottom of Trade Sessions. It changes from grey to red as it approaches the budget and explains the rate limit on hover.
+- Added **Prioritized** and **Slowed** labels beside searches with pending fetches, showing which search is next and which requests are waiting.
+- Added detailed trade tracing to development builds for diagnosing rate limits. Release builds exclude the trace writer and its injected tracking script.
+
+The budget applies to requests Prospero controls. Other programs sharing the same IP address can still use part of the server's allowance. Under heavy activity, queued listings can arrive later than the live notification.
