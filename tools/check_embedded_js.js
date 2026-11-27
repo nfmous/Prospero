@@ -1,0 +1,10 @@
+const fs = require('node:fs');
+const source = fs.readFileSync('src/main.rs', 'utf8');
+const trade = source.match(/fn trade_script\(id: usize\) -> String \{\s*format!\(r#"([\s\S]*?)"#\)\s*\}/);
+if (!trade) throw new Error('Trade script not found');
+const expanded = trade[1].replaceAll('{{', '{').replaceAll('}}', '}').replaceAll('{id}', '1');
+new Function(expanded);
+const shell = source.match(/let shell_html = r##"([\s\S]*?)"##;/);
+if (!shell) throw new Error('Shell HTML not found');
+for (const [, script] of shell[1].matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(script);
+console.log('Embedded JavaScript syntax OK');

@@ -1,2 +1,65 @@
 # Prospero
-A lightweight, feature-packed Path of Exile trade companion built in Rust.
+
+**Five live searches. A fraction of the overhead.**
+
+Prospero is a focused Windows workspace for Path of Exile trade searches. Keep multiple searches open, follow live results, compare prices, and react to listings without managing a wall of browser tabs.
+
+In our five-live-search test, Prospero used **about 65% less CPU** and **roughly 25–70% less RAM** than Brave. When minimized to the tray, it dropped to **about 140 MB RAM and near-zero CPU**. These are measurements from our setup, not guaranteed results; usage depends on the machine, searches, and page activity.
+
+| Five live searches | Prospero | Brave |
+| --- | ---: | ---: |
+| CPU | ~1.3% | ~3.8% |
+| RAM | ~800 MB | ~1.1–3 GB |
+
+## Why use Prospero?
+
+- **One workspace for your searches.** Open up to 32 trade sessions and move between a grid and a focused view. Sessions show listing prices, live status, and unread activity. New sessions are spaced out to avoid opening every trade page at once.
+- **Live-search alerts you can tune.** Choose sound and flash behavior, cooldown, pulse length, pulse color, and a sound per session. Browse the included sounds, preview them, and mark favorites.
+- **Prices in context.** See the latest and lowest listing prices in the sidebar. Where exchange rates are available, Prospero adds currency conversions and displays the current divine rate. Exchange snapshots can be retained for a chosen period or kept off disk.
+- **Fast hideout travel.** Ctrl-click a trade session to try traveling to the cheapest suitable hideout listing. Set a maximum price in chaos or divine and choose whether Prospero should proceed when a hideout is in demand. An optional threshold-based automatic action is hidden until its in-app key sequence is unlocked.
+- **Reusable loadouts.** Save all, selected, or checked searches as a named loadout. Give loadouts categories, icons, and colors; open one alongside current sessions or replace them.
+- **Flexible session behavior.** Restore sessions on launch, optionally restart live searches, keep only live searches, and set a global or per-session trade view scale.
+- **Tray support.** Closing sends Prospero to the tray by default. Change **Options → Closing behavior** to **Close program** if you prefer. Hidden trade views are suspended while Prospero is in the tray.
+
+Prospero uses the Microsoft Edge WebView2 runtime for trade pages. It does not require you to keep a separate Chrome, Firefox, or Brave window full of trade tabs open.
+
+## Install
+
+Prospero is currently built for **Windows** and requires the **Microsoft Edge WebView2 Runtime**.
+
+1. Download the release asset named `Prospero.exe` once a release is published.
+2. Run it normally. The executable doubles as the installer and the app.
+3. Choose an installation folder. The default is `%ProgramFiles%\Prospero`; Windows will request administrator permission for that location.
+4. Leave **Add Prospero to the Start menu** checked if you want a shortcut. **Start with Windows** is off by default; enabling it starts Prospero after a 15-second delay.
+
+The installed directory contains `Prospero.exe` and an extracted `updater.exe`. Your writable settings, sessions, exchange data, and sounds live under `%LOCALAPPDATA%\Prospero` so Prospero does not need to run as administrator. The installer can bring existing `data` and `sounds` folders beside the launch file into that user data folder.
+
+## Updates
+
+When a public GitHub release source has been configured, Prospero starts its companion updater at launch. If a release tag is newer than the running version and the release contains a `Prospero.exe` asset, the updater asks before installing it. During an approved update it shows download progress, closes Prospero, waits for the process to exit, and replaces the installed executable. A Program Files update requests administrator permission. If replacement fails, the previous executable is restored.
+
+Official release builds are configured to check `nfmous/Prospero`. Local builds made without a repository name have release checks disabled. See [UPDATING.md](UPDATING.md) for release packaging and version-tag requirements.
+
+## Build from source
+
+Requirements: Windows, Rust with Cargo, PowerShell 7 (`pwsh`), and the dependencies in `Cargo.lock`. The release script uses Cargo's offline mode, so fetch dependencies first on a machine that has network access.
+
+```powershell
+cargo fetch
+pwsh -File .\tools\build_release.ps1 -GitHubRepo owner/repository
+```
+
+The distributable is `dist\Prospero.exe`. Omit `-GitHubRepo` for a local build with release checks disabled. For development, run `cargo run --bin prospero` or `pwsh -File .\live.ps1`. The developer build runs in place rather than opening the installer.
+
+## Project layout
+
+| Path | Purpose |
+| --- | --- |
+| `src/main.rs` | Trade workspace, sessions, settings, notifications, and app lifecycle |
+| `src/installer.rs` | Installer interface, folder choice, and shortcuts |
+| `src/updater.rs` | Release check, update prompt, progress window, and executable replacement |
+| `sounds/` | Sounds embedded into the application and extracted for users |
+| `data/currency_ids.json` | Static item names and IDs used with exchange data; see [data/README.md](data/README.md) for attribution |
+| `tools/build_release.ps1` | Builds a single `Prospero.exe` with the updater embedded |
+
+This project is an independent Path of Exile trade companion. Path of Exile trade pages and exchange data are provided by Grinding Gear Games.

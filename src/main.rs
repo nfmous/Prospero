@@ -1,0 +1,1343 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::{env, fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
+use std::time::{Duration, Instant};
+use std::collections::{BTreeSet,VecDeque};
+use std::collections::HashMap;
+use base64::Engine;
+use tao::{dpi::{LogicalSize, PhysicalPosition, PhysicalSize}, event::{ElementState, Event, WindowEvent}, event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy}, keyboard::KeyCode, window::{Icon,ResizeDirection,Window, WindowBuilder}};
+use wry::{Rect, WebContext, WebView, WebViewBuilder};
+use wry::WebViewExtWindows;
+use windows::core::Interface;
+use webview2_com::{TrySuspendCompletedHandler,Microsoft::Web::WebView2::Win32::{ICoreWebView2_3,ICoreWebView2_8,ICoreWebView2_19,COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL}};
+use tao::platform::windows::WindowExtWindows;
+use windows::{core::{w,PCWSTR}, Win32::{Foundation::{HWND,LPARAM,LRESULT,POINT,WPARAM}, UI::{Shell::{DefSubclassProc,RemoveWindowSubclass,SetWindowSubclass,SetCurrentProcessExplicitAppUserModelID,Shell_NotifyIconW,NOTIFYICONDATAW,NIF_ICON,NIF_MESSAGE,NIF_TIP,NIM_ADD,NIM_DELETE},WindowsAndMessaging::{AppendMenuW,CreateIconFromResourceEx,CreatePopupMenu,DestroyIcon,DestroyMenu,GetCursorPos,SetForegroundWindow,TrackPopupMenu,HICON,LR_DEFAULTCOLOR,MF_SEPARATOR,MF_STRING,TPM_RETURNCMD,TPM_RIGHTBUTTON,WM_APP,WM_LBUTTONUP,WM_LBUTTONDBLCLK,WM_RBUTTONUP}}}};
+
+const TRADE_URL: &str = "https://www.pathofexile.com/trade";
+include!(concat!(env!("OUT_DIR"), "/embedded_sounds.rs"));
+const EMBEDDED_UPDATER:&[u8]=include_bytes!(concat!(env!("OUT_DIR"),"/updater_payload.exe"));
+const UPDATE_REPO:&str=match option_env!("PROSPERO_GITHUB_REPO"){Some(repo)=>repo,None=>""};
+mod installer;
+
+#[derive(Clone, Debug)]
+enum Command { ShellReady, TrayOpen, TrayHide, TrayExit, WindowDrag, WindowResize(ResizeDirection), WindowMinimize, WindowMaximize, WindowClose, CloseBehavior(bool), ShortcutKey(u8), TradeReady(usize), ControlHeld(bool), SidebarWidth(u32,bool), SessionZoom(usize,Option<f64>), DefaultZoom(f64), ZoomStep(usize,i32), Add, Toggle(usize), Focus(usize), Travel(usize), Navigate(usize,String), Restore, Close(usize), CloseQueued(usize), CloseAll, Reload(usize), Title(usize, String), Icon(usize, String), Url(usize, String), League(usize, String), Live(usize, bool), Lowest(usize,String), Ping(usize, String), Ack(usize), Menu(usize), Color(usize, String), Sound(usize, String), Preview(usize, String), Favorite(String), SoundDisabled(usize, bool), PulseDisabled(usize, bool), PulseLength(usize, String), NotificationMode(Option<usize>,String), NotificationCooldown(Option<usize>,u64), Threshold(usize,String), AutoTravel(usize,bool), Retention(u64), SessionSetting(String,bool), SaveLoadout(String), LoadLoadout(u64,bool), DeleteLoadout(u64), Rates(Result<RateSnapshot,String>) }
+
+struct Session { id: usize, title: String, url:String, retained_live:bool, icon: Option<String>, league: Option<String>, live: bool, pinging: bool, pulse_started:Option<Instant>, latest_price: Option<String>, lowest_price: Option<String>, lowest_by_currency: HashMap<String,(f64,String)>, color: String, sound: String, sound_disabled: bool, pulse_disabled: bool, pulse_length: Option<Duration>, pulse_deadline: Option<Instant>, last_ping:Option<Instant>, last_notification:Option<Instant>, unread:u32, notification_mode:Option<String>, notification_cooldown:Option<u64>, threshold:Option<String>, auto_travel:bool, last_auto_row:Option<String>, last_auto_at:Option<Instant>, travel_limit:Option<(f64,String)>, zoom_override:Option<f64>, visible_state:Option<bool>, ready:bool, travel_pending:bool, view: WebView }
+
+struct PendingSession {queue_id:usize,url:String,title:Option<String>,retained_live:bool,saved:Option<serde_json::Value>,focus:bool}
+
+#[derive(Clone, Debug)]
+struct RateSnapshot { hour: u64, default_league: String, by_league: HashMap<String,HashMap<String,f64>> }
+
+struct App { window: Window, shell: WebView, context: WebContext, sessions: Vec<Session>, pending_sessions:VecDeque<PendingSession>, session_starts:VecDeque<Instant>, loadouts:Vec<serde_json::Value>, favorites: BTreeSet<String>, used_sounds:BTreeSet<String>, expanded: Option<usize>, next_id: usize, next_queue_id:usize, creation_count:usize, sidebar_width:u32, default_zoom:f64, proxy: EventLoopProxy<Command>, rates: Option<RateSnapshot>, retention_hours:u64, keep_sessions:bool, restart_live:bool, only_live:bool, teleport_anyway:bool, close_to_tray:bool, gate_open:bool, gate_step:usize, gate_started:Option<Instant>, notification_mode:String, notification_cooldown:u64, restoring:bool, tray_hidden:bool, next_rate_refresh: Instant, rate_fetching: bool }
+
+const ZOOM_STEPS:[f64;11]=[0.5,0.67,0.75,0.8,0.9,1.0,1.1,1.25,1.5,1.75,2.0];
+fn valid_zoom(value:f64)->bool {value.is_finite()&&value>=0.5&&value<=2.0}
+
+const COLORS:[&str;9]=["#41b96c","#4a90e2","#f05252","#f28c45","#e8c84b","#f27baa","#e8ecf2","#d75fe7","#8c6be5"];
+const STARTER_SOUNDS:[&str;8]=["Dream_15.wav","Droplet_18.wav","Glass_14.wav","Glass_31.wav","Glass_38.wav","Marimba_06.wav","Marimba_22.wav","Marimba_38.wav"];
+
+fn default_color(index:usize) -> &'static str {COLORS[index%COLORS.len()]}
+
+fn default_sound(index:usize,available:&[String],used:&BTreeSet<String>,active:&BTreeSet<String>) -> String {
+    if let Some(name)=STARTER_SOUNDS.get(index).filter(|name|available.iter().any(|file|file==**name)) {return (*name).into();}
+    let candidates:Vec<_>=available.iter().filter(|name|!used.contains(*name)&&!STARTER_SOUNDS.contains(&name.as_str())).collect();
+    let candidates=if candidates.is_empty(){available.iter().filter(|name|!active.contains(*name)).collect::<Vec<_>>()}else{candidates};
+    if candidates.is_empty(){return available.first().cloned().unwrap_or_else(||"soft.wav".into());}
+    let seed=SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_nanos()).unwrap_or(0);
+    candidates[(seed as usize)%candidates.len()].clone()
+}
+
+fn rect(x: i32, y: i32, w: u32, h: u32) -> Rect {
+    Rect { position: PhysicalPosition::new(x, y).into(), size: PhysicalSize::new(w, h).into() }
+}
+const TITLEBAR_HEIGHT:i32=72;
+
+fn app_dir()->PathBuf {env::current_exe().expect("Prospero executable path").parent().expect("Prospero executable directory").to_path_buf()}
+fn ensure_updater() {
+    if EMBEDDED_UPDATER.is_empty(){return}
+    let path=app_dir().join("updater.exe");
+    if fs::read(&path).ok().as_deref()!=Some(EMBEDDED_UPDATER){let _=fs::write(&path,EMBEDDED_UPDATER);}
+    if !UPDATE_REPO.is_empty(){let config=app_dir().join("updater.json");let content=serde_json::json!({"github_repo":UPDATE_REPO}).to_string();let _=fs::write(config,content);}
+}
+fn user_storage()->Option<PathBuf>{if app_dir().join(".prospero-installed").exists(){env::var_os("LOCALAPPDATA").map(|base|PathBuf::from(base).join("Prospero"))}else{None}}
+fn data_dir()->PathBuf {user_storage().map(|base|base.join("data")).unwrap_or_else(||app_dir().join("data"))}
+fn profile_dir()->PathBuf {data_dir().join("WebView2")}
+fn exchange_dir()->PathBuf {data_dir().join("Exchange")}
+
+fn copy_legacy_directory(source:&std::path::Path,target:&std::path::Path) {
+    let Ok(entries)=fs::read_dir(source) else{return};
+    if fs::create_dir_all(target).is_err(){return}
+    for entry in entries.flatten(){
+        let Ok(kind)=entry.file_type() else{continue};
+        if kind.is_symlink(){continue}
+        let destination=target.join(entry.file_name());
+        if kind.is_dir(){copy_legacy_directory(&entry.path(),&destination)}
+        else if kind.is_file()&&!destination.exists(){let _=fs::copy(entry.path(),destination);}
+    }
+}
+
+fn prepare_portable_storage() {
+    let data=data_dir();let sounds=sounds_dir();
+    fs::create_dir_all(&data).expect("Create Prospero data folder beside the executable");
+    fs::create_dir_all(&sounds).expect("Create Prospero sounds folder beside the executable");
+    if user_storage().is_some(){copy_legacy_directory(&app_dir().join("data"),&data);copy_legacy_directory(&app_dir().join("sounds"),&sounds);}
+    let marker=data.join(".legacy-imported");
+    if !marker.exists(){
+        if let Some(base)=env::var_os("LOCALAPPDATA"){copy_legacy_directory(&PathBuf::from(base).join("Prospero"),&data);}
+        let old=PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        copy_legacy_directory(&old.join(".prospero-profile"),&profile_dir());
+        copy_legacy_directory(&old.join("Exchange"),&exchange_dir());
+        for name in ["sessions.json","loadouts.json"]{let source=old.join(name);let destination=data.join(name);if source.is_file()&&!destination.exists(){let _=fs::copy(source,destination);}}
+        let old_favorites=old.join("sounds").join("favorites.json");let destination=data.join("favorites.json");if old_favorites.is_file()&&!destination.exists(){let _=fs::copy(old_favorites,destination);}
+        let _=fs::write(marker,b"1");
+    }
+    for &(name,bytes) in EMBEDDED_SOUNDS {let path=sounds.join(name);if !path.exists(){if let Err(error)=fs::write(path,bytes){eprintln!("Could not extract sound {name}: {error}");}}}
+}
+
+fn retention_path() -> PathBuf { exchange_dir().join("retention.json") }
+fn last_rate_fetch_path() -> PathBuf { exchange_dir().join("last_attempt.json") }
+fn unix_now() -> u64 {SystemTime::now().duration_since(UNIX_EPOCH).map(|time|time.as_secs()).unwrap_or(0)}
+fn load_last_rate_fetch() -> Option<u64> {fs::read(last_rate_fetch_path()).ok().and_then(|bytes|serde_json::from_slice::<u64>(&bytes).ok())}
+fn save_last_rate_fetch(time:u64) {if fs::create_dir_all(exchange_dir()).is_ok(){let _=fs::write(last_rate_fetch_path(),time.to_string());}}
+fn rate_wait_seconds(now:u64,last:Option<u64>)->u64 {last.map(|time|3600u64.saturating_sub(now.saturating_sub(time))).unwrap_or(0)}
+
+fn load_retention() -> u64 {
+    fs::read(retention_path()).ok().and_then(|v|serde_json::from_slice::<u64>(&v).ok())
+        .filter(|v|matches!(v,0|1|24|168|720)).unwrap_or(24)
+}
+
+fn snapshot_path(hour:u64) -> PathBuf { exchange_dir().join(format!("{hour}.json")) }
+
+fn prune_snapshots(hours:u64) -> (usize,u64) {
+    let now=SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_secs()).unwrap_or(0);
+    let cutoff=now.saturating_sub(hours*3600);
+    let mut count=0;let mut bytes=0;
+    if let Ok(entries)=fs::read_dir(exchange_dir()) {for entry in entries.flatten(){
+        let path=entry.path();
+        let Some(hour)=path.file_stem().and_then(|v|v.to_str()).and_then(|v|v.parse::<u64>().ok()) else {continue};
+        if path.extension().and_then(|v|v.to_str())!=Some("json") {continue;}
+        if hours==0 || hour<cutoff {let _=fs::remove_file(path);continue;}
+        if let Ok(metadata)=entry.metadata(){count+=1;bytes+=metadata.len();}
+    }}
+    (count,bytes)
+}
+
+fn save_snapshot(snapshot:&RateSnapshot) {
+    if fs::create_dir_all(exchange_dir()).is_err(){return;}
+    let value=serde_json::json!({"hour":snapshot.hour,"default_league":snapshot.default_league,"by_league":snapshot.by_league});
+    if let Ok(bytes)=serde_json::to_vec(&value){let _=fs::write(snapshot_path(snapshot.hour),bytes);}
+}
+
+fn load_latest_snapshot() -> Option<RateSnapshot> {
+    let mut hours:Vec<u64>=fs::read_dir(exchange_dir()).ok()?.flatten().filter_map(|e|e.path().file_stem()?.to_str()?.parse::<u64>().ok()).collect();
+    hours.sort_unstable();
+    for hour in hours.into_iter().rev(){
+        let Ok(bytes)=fs::read(snapshot_path(hour)) else {continue};
+        let Ok(value)=serde_json::from_slice::<serde_json::Value>(&bytes) else {continue};
+        let (Some(default_league),Some(rates))=(value.get("default_league").and_then(|v|v.as_str()),value.get("by_league")) else {continue};
+        if let Ok(by_league)=serde_json::from_value::<HashMap<String,HashMap<String,f64>>>(rates.clone()){
+            return Some(RateSnapshot{hour,default_league:default_league.into(),by_league});
+        }
+    }
+    None
+}
+
+fn sessions_path() -> PathBuf { data_dir().join("sessions.json") }
+fn load_close_to_tray()->bool {fs::read(sessions_path()).ok().and_then(|bytes|serde_json::from_slice::<serde_json::Value>(&bytes).ok()).and_then(|data|data.get("close_to_tray").and_then(|value|value.as_bool())).unwrap_or(true)}
+fn load_gate()->bool {fs::read(sessions_path()).ok().and_then(|bytes|serde_json::from_slice::<serde_json::Value>(&bytes).ok()).and_then(|data|data.get("k1").and_then(|value|value.as_bool())).unwrap_or(false)}
+fn advance_gate(step:&mut usize,started:&mut Option<Instant>,key:u8,now:Instant)->bool {
+    if started.is_some_and(|first|now.duration_since(first)>Duration::from_secs(5)){*step=0;*started=None;}
+    const SEQUENCE:[u8;7]=[1,1,1,1,2,2,2];
+    if key==SEQUENCE[*step]{if *step==0{*started=Some(now)}*step+=1;}
+    else{*step=usize::from(key==SEQUENCE[0]);*started=if *step==1{Some(now)}else{None};}
+    if *step==SEQUENCE.len(){*step=0;*started=None;true}else{false}
+}
+
+fn valid_notification_mode(value:&str)->bool {matches!(value,"sound-flash"|"flash"|"sound")}
+fn valid_notification_cooldown(value:u64)->bool {matches!(value,0|5|10|15|30|60|120|300)}
+fn load_notification_settings()->(String,u64) {
+    let data=fs::read(sessions_path()).ok().and_then(|bytes|serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let mode=data.as_ref().and_then(|v|v.get("notification_mode")).and_then(|v|v.as_str()).filter(|v|valid_notification_mode(v)).unwrap_or("sound-flash").to_string();
+    let cooldown=data.as_ref().and_then(|v|v.get("notification_cooldown")).and_then(|v|v.as_u64()).filter(|v|valid_notification_cooldown(*v)).unwrap_or(15);
+    (mode,cooldown)
+}
+fn loadouts_path() -> PathBuf { data_dir().join("loadouts.json") }
+fn load_loadouts() -> Vec<serde_json::Value> {
+    fs::read(loadouts_path()).ok().filter(|bytes|bytes.len()<2_000_000).and_then(|bytes|serde_json::from_slice::<Vec<serde_json::Value>>(&bytes).ok()).unwrap_or_default().into_iter().take(100).filter(|item|loadout_id(item).is_some()&&item.get("entries").and_then(|v|v.as_array()).is_some()).collect()
+}
+fn loadout_id(item:&serde_json::Value)->Option<u64>{item.get("id").and_then(|v|v.as_u64().or_else(||v.as_str()?.parse().ok()))}
+
+fn valid_trade_url(url:&str) -> bool {
+    url.len()<=2048 && (url==TRADE_URL || url.starts_with("https://www.pathofexile.com/trade/"))
+}
+
+fn normalize_address(input:&str) -> Option<String> {
+    let input=input.trim();
+    if input.is_empty()||input.len()>4096{return None;}
+    let candidate=if input.contains("://"){input.to_string()}else{format!("https://{input}")};
+    let url=reqwest::Url::parse(&candidate).ok()?;
+    if !matches!(url.scheme(),"http"|"https")||url.host_str().is_none()||!url.username().is_empty()||url.password().is_some(){return None;}
+    Some(url.to_string())
+}
+
+fn valid_session_url(url:&str) -> bool { normalize_address(url).is_some_and(|normalized|normalized==url) }
+
+fn paused_url(url:&str) -> String {
+    let (path,query)=url.split_once('?').map(|(a,b)|(a,format!("?{b}"))).unwrap_or((url,String::new()));
+    format!("{}{}",path.strip_suffix("/live/").or_else(||path.strip_suffix("/live")).unwrap_or(path),query)
+}
+
+fn live_url(url:&str) -> String {
+    let (path,query)=url.split_once('?').map(|(a,b)|(a,format!("?{b}"))).unwrap_or((url,String::new()));
+    if path.ends_with("/live") {url.into()}else{format!("{}/live{query}",path.trim_end_matches('/'))}
+}
+
+fn load_session_state() -> (bool,bool,bool,bool,u32,f64,Option<usize>,usize,BTreeSet<String>,Vec<(String,String,bool,serde_json::Value)>) {
+    let Ok(bytes)=fs::read(sessions_path()) else {return (true,false,false,true,320,1.0,None,0,BTreeSet::new(),Vec::new())};
+    let Ok(data)=serde_json::from_slice::<serde_json::Value>(&bytes) else {return (true,false,false,true,320,1.0,None,0,BTreeSet::new(),Vec::new())};
+    let keep=data.get("enabled").and_then(|v|v.as_bool()).unwrap_or(true);
+    let restart=data.get("restart_live").and_then(|v|v.as_bool()).unwrap_or(false);
+    let only_live=data.get("only_live").and_then(|v|v.as_bool()).unwrap_or(false);
+    let teleport_anyway=data.get("teleport_anyway").and_then(|v|v.as_bool()).unwrap_or(true);
+    let sidebar_width=data.get("sidebar_width").and_then(|v|v.as_u64()).filter(|v|*v>=160&&*v<=900).map(|v|v as u32).unwrap_or(320);
+    let default_zoom=data.get("default_zoom").and_then(|v|v.as_f64()).filter(|v|valid_zoom(*v)).unwrap_or(1.0);
+    let entries:Vec<_>=data.get("sessions").and_then(|v|v.as_array()).into_iter().flatten().take(32).filter_map(|entry|{
+        let url=entry.get("url")?.as_str()?;
+        if !valid_session_url(url){return None;}
+        let title=entry.get("title").and_then(|v|v.as_str()).unwrap_or("Trade");
+        let live=entry.get("live").and_then(|v|v.as_bool()).unwrap_or(false);
+        Some((url.to_string(),title.chars().take(100).collect(),live,entry.clone()))
+    }).collect();
+    let focused=data.get("focused").and_then(|v|v.as_u64()).map(|v|v as usize);
+    let creation_count=data.get("creation_count").and_then(|v|v.as_u64()).map(|v|v as usize).unwrap_or(entries.len());
+    let used_sounds=data.get("used_sounds").and_then(|v|v.as_array()).into_iter().flatten().filter_map(|v|v.as_str()).filter(|v|v.len()<=255).map(str::to_string).collect();
+    (keep,restart,only_live,teleport_anyway,sidebar_width,default_zoom,focused,creation_count,used_sounds,entries)
+}
+
+fn sounds_dir() -> PathBuf {user_storage().map(|base|base.join("sounds")).unwrap_or_else(||app_dir().join("sounds"))}
+
+fn available_sounds() -> Vec<String> {
+    let mut names:Vec<_>=fs::read_dir(sounds_dir()).into_iter().flatten().flatten()
+        .filter_map(|entry|entry.file_name().into_string().ok())
+        .filter(|name|["wav","mp3","ogg"].iter().any(|ext|name.to_ascii_lowercase().ends_with(&format!(".{ext}"))))
+        .collect();
+    names.sort();
+    names
+}
+
+fn favorites_path() -> PathBuf { data_dir().join("favorites.json") }
+
+fn load_favorites() -> BTreeSet<String> {
+    fs::read(favorites_path()).ok().and_then(|bytes|serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+fn parse_pulse_length(value: &str) -> Option<Option<Duration>> {
+    match value {
+        "until"=>Some(None),"15s"=>Some(Some(Duration::from_secs(15))),"30s"=>Some(Some(Duration::from_secs(30))),
+        "1m"=>Some(Some(Duration::from_secs(60))),"5m"=>Some(Some(Duration::from_secs(300))),
+        "15m"=>Some(Some(Duration::from_secs(900))),"1h"=>Some(Some(Duration::from_secs(3600))),_=>None,
+    }
+}
+
+fn pulse_length_code(length: Option<Duration>) -> &'static str {
+    match length.map(|d|d.as_secs()) {None=>"until",Some(15)=>"15s",Some(30)=>"30s",Some(60)=>"1m",Some(300)=>"5m",Some(900)=>"15m",Some(3600)=>"1h",_=>"until"}
+}
+
+fn parsed_price(text: &str) -> Option<(f64,String,String)> {
+    for line in text.lines() {
+        let line=line.trim();
+        let lower=line.to_ascii_lowercase();
+        if lower.starts_with("fee") || lower.starts_with("listed") {continue;}
+        let words:Vec<_>=line.split_whitespace().collect();
+        let Some(index)=words.iter().position(|word|word.trim_matches(|c:char|!c.is_ascii_digit()&&c!='.'&&c!=',').replace(',',"").parse::<f64>().is_ok()) else {continue};
+        let amount_text=words[index].trim_matches(|c:char|!c.is_ascii_digit()&&c!='.'&&c!=',');
+        let Ok(amount)=amount_text.replace(',',"").parse::<f64>() else {continue};
+        if !amount.is_finite() || amount<0.0 {continue;}
+        let currency_words:Vec<_>=words[index+1..].iter().take(4).take_while(|word| {
+            let word=word.to_ascii_lowercase();
+            !matches!(word.trim_matches(':'),"fee"|"fees"|"tax"|"listed"|"seller")
+        }).map(|word|word.trim_matches(|c:char|c==':'||c==','||c==';')).filter(|word|!word.is_empty()).collect();
+        if currency_words.is_empty() {continue;}
+        let currency=currency_words.join(" ");
+        let lower=currency.to_ascii_lowercase();
+        let short=if lower.starts_with("orb of ") {&currency[7..]} else if lower.ends_with(" orb") {&currency[..currency.len()-4]} else {&currency};
+        let short=short.trim();
+        if short.is_empty() || short.eq_ignore_ascii_case("orb") {continue;}
+        let short=short.to_ascii_lowercase();
+        let label=format!("{amount_text} {short}");
+        return Some((amount,short,label));
+    }
+    None
+}
+
+fn parse_threshold(input:&str) -> Option<(f64,&'static str)> {
+    let input=input.trim().to_ascii_lowercase();
+    let input=input.strip_suffix(" orb").unwrap_or(&input).trim();
+    let (amount,currency)=if let Some(v)=input.strip_suffix("divine") {(v,"divine")}
+        else if let Some(v)=input.strip_suffix("chaos") {(v,"chaos")}
+        else if let Some(v)=input.strip_suffix("div") {(v,"divine")}
+        else if let Some(v)=input.strip_suffix('d') {(v,"divine")}
+        else if let Some(v)=input.strip_suffix('c') {(v,"chaos")}
+        else {return None};
+    let amount=amount.trim().replace(',',"").parse::<f64>().ok()?;
+    if amount.is_finite()&&amount>0.0 {Some((amount,currency))}else{None}
+}
+
+fn meets_threshold(amount:f64,currency:&str,limit:f64,limit_currency:&str,rates:Option<&HashMap<String,f64>>) -> bool {
+    if currency==limit_currency {return amount<=limit;}
+    let Some(rates)=rates else {return false};
+    match (rates.get(currency),rates.get(limit_currency)) {
+        (Some(price_rate),Some(limit_rate))=>amount*price_rate<=limit*limit_rate,
+        _=>false,
+    }
+}
+
+fn currency_key(name: &str) -> String {
+    let name=name.trim().to_ascii_lowercase();
+    name.strip_prefix("orb of ").or_else(||name.strip_suffix(" orb")).unwrap_or(&name).to_string()
+}
+
+fn fetch_rates() -> Result<RateSnapshot,String> {
+    let ids:HashMap<String,String>=serde_json::from_str(include_str!("../data/currency_ids.json")).map_err(|e|e.to_string())?;
+    let client=reqwest::blocking::Client::builder().timeout(Duration::from_secs(15)).build().map_err(|e|e.to_string())?;
+    let now=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e|e.to_string())?.as_secs();
+    let hour=now/3600*3600;
+    let mut last_error=String::new();
+    for lag in 1..=1 {
+        let stamp=hour.saturating_sub(lag*3600);
+        let url=format!("https://web.poecdn.com/api/currency-exchange/{stamp}");
+        let response=match client.get(url).send(){Ok(v)=>v,Err(e)=>{last_error=e.to_string();continue}};
+        if !response.status().is_success(){last_error=format!("HTTP {}",response.status());continue;}
+        let data:serde_json::Value=match response.json(){Ok(v)=>v,Err(e)=>{last_error=e.to_string();continue}};
+        let Some(markets)=data.get("markets").and_then(|v|v.as_array()) else {last_error="Missing markets".into();continue};
+        let mut by_league:HashMap<String,HashMap<String,f64>>=HashMap::new();
+        let mut divine_volume:HashMap<String,f64>=HashMap::new();
+        let mut fallback:Vec<(String,String,f64)>=Vec::new();
+        for market in markets {
+            let Some(league)=market.get("league").and_then(|v|v.as_str()) else {continue};
+            let Some(pair)=market.get("market_pair").and_then(|v|v.as_array()) else {continue};
+            if pair.len()!=2 {continue;}
+            let Some(volumes)=market.get("volume_traded") else {continue};
+            let (Some(a),Some(b))=(pair[0].as_str(),pair[1].as_str()) else {continue};
+            let volume=|id:&str| volumes.get(id).and_then(|v|v.as_f64()).filter(|v|v.is_finite()&&*v>0.0);
+            let (Some(va),Some(vb))=(volume(a),volume(b)) else {continue};
+            const CHAOS:&str="Metadata/Items/Currency/CurrencyRerollRare";
+            const DIVINE:&str="Metadata/Items/Currency/CurrencyModValues";
+            if a==CHAOS || b==CHAOS {
+                let (item,chaos,other)=if a==CHAOS {(b,va,vb)}else{(a,vb,va)};
+                if let Some(name)=ids.get(item) {
+                    let rate=chaos/other;
+                    if rate.is_finite()&&rate>0.0 {
+                        by_league.entry(league.into()).or_default().insert(currency_key(name),rate);
+                        if item==DIVINE {divine_volume.insert(league.into(),chaos);}
+                    }
+                }
+            } else if a==DIVINE || b==DIVINE {
+                let (item,divine,other)=if a==DIVINE {(b,va,vb)}else{(a,vb,va)};
+                if let Some(name)=ids.get(item) {fallback.push((league.into(),currency_key(name),divine/other));}
+            }
+        }
+        for (league,item,rate) in fallback {
+            if let Some(rates)=by_league.get_mut(&league) {
+                if let Some(divine)=rates.get("divine").copied(){rates.entry(item).or_insert(rate*divine);}
+            }
+        }
+        for rates in by_league.values_mut(){rates.insert("chaos".into(),1.0);}
+        let default_league=divine_volume.iter().filter(|(name,_)|!matches!(name.as_str(),"Standard"|"Hardcore"|"Ruthless"))
+            .max_by(|a,b|a.1.total_cmp(b.1)).or_else(||divine_volume.iter().max_by(|a,b|a.1.total_cmp(b.1)))
+            .map(|(name,_)|name.clone());
+        if let Some(default_league)=default_league {return Ok(RateSnapshot{hour:stamp,default_league,by_league});}
+        last_error="No divine/chaos market".into();
+    }
+    Err(last_error)
+}
+
+fn number(value:f64) -> String {
+    let precision=if value>=100.0 {0}else if value>=10.0 {1}else if value>=1.0 {2}else{3};
+    let output=format!("{value:.precision$}");
+    if precision==0 {output}else{output.trim_end_matches('0').trim_end_matches('.').to_string()}
+}
+
+#[cfg(test)]
+mod price_tests {
+    use super::{advance_gate,parsed_price,parse_threshold,meets_threshold,paused_url,live_url,valid_trade_url,valid_session_url,normalize_address,default_color,default_sound,loadout_id,STARTER_SOUNDS};
+    use std::collections::{BTreeSet,HashMap};
+    use std::time::{Duration,Instant};
+
+    #[test]
+    fn shortcut_requires_exact_sequence_within_five_seconds() {
+        let now=Instant::now();let mut step=0;let mut started=None;
+        for (i,key) in [1,1,1,1,2,2].into_iter().enumerate(){assert!(!advance_gate(&mut step,&mut started,key,now+Duration::from_millis(i as u64*500)));}
+        assert!(advance_gate(&mut step,&mut started,2,now+Duration::from_secs(4)));
+        for key in [1,1,0,1,1,1,2,2,2]{assert!(!advance_gate(&mut step,&mut started,key,now+Duration::from_millis(100)));}
+        step=0;started=None;
+        for key in [1,1,1,1,2,2]{assert!(!advance_gate(&mut step,&mut started,key,now));}
+        assert!(!advance_gate(&mut step,&mut started,2,now+Duration::from_secs(6)));
+    }
+
+    #[test]
+    fn loadout_ids_preserve_precision_across_saved_formats() {
+        let id=18_446_744_073_709_551_000u64;
+        assert_eq!(loadout_id(&serde_json::json!({"id":id})),Some(id));
+        assert_eq!(loadout_id(&serde_json::json!({"id":id.to_string()})),Some(id));
+    }
+
+    #[test]
+    fn strips_price_labels_and_fee_lines() {
+        assert_eq!(parsed_price("Asking price:\n1 divine orb\nFee: 2 chaos orb"),Some((1.0,"divine".into(),"1 divine".into())));
+        assert_eq!(parsed_price("Asking price: 25 chaos orb Fee: 1 chaos orb"),Some((25.0,"chaos".into(),"25 chaos".into())));
+        assert_eq!(parsed_price("3 Chromatic Orb"),Some((3.0,"chromatic".into(),"3 chromatic".into())));
+        assert_eq!(parsed_price("2 Orb of Annulment"),Some((2.0,"annulment".into(),"2 annulment".into())));
+    }
+
+    #[test]
+    fn retained_live_url_can_reopen_paused_or_live() {
+        let live="https://www.pathofexile.com/trade/search/Covens/abc/live?x=1";
+        let paused=paused_url(live);
+        assert_eq!(paused,"https://www.pathofexile.com/trade/search/Covens/abc?x=1");
+        assert_eq!(live_url(&paused),live);
+        assert!(valid_trade_url(live));
+        assert!(!valid_trade_url("https://example.com/trade/search/Covens/abc/live"));
+    }
+
+    #[test]
+    fn new_sessions_cycle_colors_and_then_choose_unused_sounds() {
+        assert_eq!(default_color(0),"#41b96c");
+        assert_eq!(default_color(8),"#8c6be5");
+        assert_eq!(default_color(9),default_color(0));
+        let mut sounds:Vec<String>=STARTER_SOUNDS.iter().map(|s|s.to_string()).collect();
+        sounds.extend(["other_a.wav".into(),"other_b.wav".into()]);
+        let used: BTreeSet<String>=sounds.iter().take(9).cloned().collect();
+        assert_eq!(default_sound(0,&sounds,&BTreeSet::new(),&BTreeSet::new()),"Dream_15.wav");
+        assert_eq!(default_sound(7,&sounds,&BTreeSet::new(),&BTreeSet::new()),"Marimba_38.wav");
+        assert_eq!(default_sound(8,&sounds,&used,&BTreeSet::new()),"other_b.wav");
+    }
+
+    #[test]
+    fn threshold_accepts_chaos_and_divine_and_compares_rates() {
+        assert_eq!(parse_threshold("1.5d"),Some((1.5,"divine")));
+        assert_eq!(parse_threshold("150 chaos orb"),Some((150.0,"chaos")));
+        assert_eq!(parse_threshold("0d"),None);
+        let rates=HashMap::from([("chaos".into(),1.0),("divine".into(),150.0)]);
+        assert!(meets_threshold(140.0,"chaos",1.0,"divine",Some(&rates)));
+        assert!(!meets_threshold(160.0,"chaos",1.0,"divine",Some(&rates)));
+        assert!(!meets_threshold(140.0,"chaos",1.0,"divine",None));
+    }
+
+    #[test]
+    fn address_input_normalizes_web_urls() {
+        assert_eq!(normalize_address("example.com/path"),Some("https://example.com/path".into()));
+        assert!(valid_session_url("https://example.com/path#section"));
+        assert_eq!(normalize_address("javascript:alert(1)"),None);
+        assert_eq!(normalize_address("file:///C:/secret"),None);
+    }
+}
+
+
+fn trade_script(id: usize) -> String {
+    format!(r#"(() => {{
+      const install = () => {{
+        if (document.getElementById('prospero-control')) return;
+        const style = document.createElement('style');
+        style.textContent = `#prospero-control{{position:fixed;left:5px;top:5px;z-index:2147483647;width:30px;height:30px;border:1px solid #817861;background:#17191ee8;color:#eee;font:24px/26px sans-serif;border-radius:4px;cursor:pointer;opacity:0;transition:opacity .12s}}body:hover #prospero-control{{opacity:1}}#prospero-title{{position:fixed;left:42px;top:5px;z-index:2147483646;max-width:calc(100vw - 55px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:5px 9px;border:1px solid #817861;border-radius:4px;background:#17191ee8;color:#eee;font:13px/18px Segoe UI,sans-serif;pointer-events:none}}#prospero-menu{{position:fixed;z-index:2147483647;background:#22252c;border:1px solid #817861;padding:4px;box-shadow:0 3px 12px #000}}#prospero-menu button{{display:block;width:120px;padding:7px;background:none;border:0;color:#eee;text-align:left;cursor:pointer}}#prospero-menu button:hover{{background:#45494f}}body{{margin:0!important}}`;
+        style.textContent += `@keyframes prosperoPulse{{0%,100%{{background:#17191ee}}50%{{background:color-mix(in srgb,var(--ping-color,#f05252) 55%,#17191e)}}}}#prospero-title.pinging{{animation:prosperoPulse 2.8s ease-in-out infinite}}.prospero-conversion{{display:inline-block;margin-left:5px;color:#d3b36d;font:12px Segoe UI,sans-serif;white-space:nowrap}}#prospero-status{{position:fixed;right:10px;bottom:10px;z-index:2147483647;padding:8px 12px;background:#252a31;color:#eee;border:1px solid #9d875a;border-radius:5px;font:12px Segoe UI,sans-serif;pointer-events:none}}#prospero-address{{position:fixed!important;top:4px!important;left:42px!important;width:calc(100vw - 50px)!important;height:32px!important;z-index:2147483647!important;padding:5px 9px!important;background:#17191e!important;color:#fff!important;border:1px solid #b59760!important;border-radius:4px!important;box-sizing:border-box!important;font:13px Segoe UI,sans-serif!important;outline:none!important}}#prospero-address[hidden]{{display:none!important}}`;
+        document.head.appendChild(style);
+        const control = document.createElement('button'); control.id='prospero-control'; control.textContent='×'; control.title='Expand or restore';
+        control.onclick = e => {{ e.preventDefault(); e.stopPropagation(); window.ipc.postMessage('toggle:{id}'); }};
+        document.body.appendChild(control);
+        const title = document.createElement('div'); title.id='prospero-title'; title.textContent='Trade {id}'; document.body.appendChild(title);
+        const address=document.createElement('input');address.id='prospero-address';address.type='url';address.autocomplete='off';address.spellcheck=false;address.placeholder='Enter a URL';address.hidden=true;document.body.appendChild(address);
+        let altHeld=false;
+        const hideAddress=()=>{{address.hidden=true;address.setCustomValidity('');if(document.activeElement===address)address.blur()}};
+        const showAddress=()=>{{if(address.hidden){{address.value=location.href;address.hidden=false}}address.focus();address.select()}};
+        document.addEventListener('keydown',e=>{{if(e.key==='Alt'&&!e.repeat){{altHeld=true;showAddress()}}}},true);
+        document.addEventListener('keyup',e=>{{if(e.key==='Alt'){{altHeld=false;if(document.activeElement!==address)hideAddress()}}}},true);
+        address.addEventListener('keydown',e=>{{if(e.key==='Escape'){{e.preventDefault();e.stopPropagation();hideAddress()}}else if(e.key==='Enter'){{e.preventDefault();e.stopPropagation();const raw=address.value.trim();const candidate=raw.includes('://')?raw:'https://'+raw;try{{const target=new URL(candidate);if(!['http:','https:'].includes(target.protocol))throw new Error('URL');window.ipc.postMessage('navigate:{id}:'+target.href);hideAddress()}}catch{{address.setCustomValidity('Enter an http or https URL');address.reportValidity()}}}}}});
+        address.addEventListener('input',()=>address.setCustomValidity(''));
+        address.addEventListener('blur',()=>{{if(!altHeld)setTimeout(()=>{{if(document.activeElement!==address)hideAddress()}},0)}});
+        window.addEventListener('blur',()=>{{altHeld=false;hideAddress()}});
+        const trimHeader = () => {{
+          if (location.origin!=='https://www.pathofexile.com'||!location.pathname.startsWith('/trade')) return;
+          for (const link of document.querySelectorAll('a[href]')) {{
+            const label = (link.textContent || '').trim();
+            const href = link.getAttribute('href') || '';
+            if (/^(back to main site|contact support)$/i.test(label) || /\/(language|lang)\//i.test(href)) link.style.display='none';
+          }}
+          for (const image of document.querySelectorAll('img')) {{
+            const source = image.getAttribute('src') || '';
+            const alt = image.getAttribute('alt') || '';
+            if (/(trade.*logo|logo.*trade)/i.test(source + ' ' + alt)) image.style.display='none';
+          }}
+        }};
+        trimHeader();
+        setTimeout(trimHeader, 700);
+        const titleFromSearch = () => {{
+          if (location.origin!=='https://www.pathofexile.com'||!location.pathname.startsWith('/trade')) return '';
+          const candidates = document.querySelectorAll('input[placeholder*="Search Items"], input[placeholder*="Item Name"], .search-left input[type="text"], .search-left .multiselect__single, input[placeholder*="Search"], input[placeholder*="search"], input[placeholder*="Name"], input[placeholder*="name"]');
+          for (const node of candidates) {{
+            const value = (node?.value || node?.textContent || '').trim();
+            if (value && value.length <= 100 && !/^(search|name|item|any|all|select|choose)(\s+items?)?\.*$/i.test(value)) return value;
+          }}
+          return '';
+        }};
+        let titleTimer;
+        const updateTitle = () => {{
+          clearTimeout(titleTimer);
+          titleTimer = setTimeout(() => {{ const value=titleFromSearch(); if(value && value!==title.textContent) {{ title.textContent=value; window.ipc.postMessage('title:{id}:'+value); }} }}, 120);
+        }};
+        document.addEventListener('keydown',e=>{{if(!e.repeat)window.ipc.postMessage('shortcut-key:{id}:'+(e.code==='ArrowDown'?1:e.code==='KeyA'?2:0))}},true);
+        document.addEventListener('input', updateTitle, true);
+        document.addEventListener('change', updateTitle, true);
+        document.addEventListener('click', updateTitle, true);
+        updateTitle();
+        let lastIcon='';
+        const resultSelector = '.resultset .row, .resultset .result, .results .row, .results .result';
+        const updateIcon=()=>{{
+          const image=document.querySelector('.resultset .row img[src], .resultset .result img[src], .results .row img[src], .results .result img[src]');
+          const source=image?.currentSrc || image?.src || '';
+          if(source.startsWith('https://') && source!==lastIcon) {{lastIcon=source;window.ipc.postMessage('icon:{id}:'+source);}}
+        }};
+        let focused=false;
+        let rates={{}};
+        const normalize=name=>{{name=(name||'').trim().toLowerCase();return name.startsWith('orb of ')?name.slice(7):name.endsWith(' orb')?name.slice(0,-4):name}};
+        const amountText=value=>{{const digits=value>=100?0:value>=10?1:value>=1?2:3;return Number(value.toFixed(digits)).toString()}};
+        const renderConversions=()=>{{
+          if(!focused)return;
+          const divine=rates.divine;
+          if(!divine)return;
+          for(const node of document.querySelectorAll('.resultset [data-field="price"], .results [data-field="price"]')){{
+            const image=node.querySelector('.currency-image img');
+            const file=decodeURIComponent((image?.src||'').split('/').pop().split('?')[0]).split('.')[0].replaceAll('-',' ').replaceAll('_',' ');
+            const currency=normalize([image?.title,image?.alt,file].find(value=>value&&value.trim().toLowerCase()!=='orb')||'');
+            const raw=[...node.childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent.trim()).find(v=>/^[0-9][0-9.,]*$/.test(v));
+            const amount=Number((raw||node.textContent.match(/[0-9][0-9.,]*/)?.[0]||'').replaceAll(',',''));
+            const rate=rates[currency];
+            const old=node.querySelector('.prospero-conversion');
+            if(!rate||!Number.isFinite(amount)||amount<=0){{old?.remove();continue}}
+            const chaos=amount*rate;
+            const label=currency==='divine'?`(${{amountText(chaos)}}c)`:currency==='chaos'?`(${{amountText(chaos/divine)}}d)`:`(${{amountText(chaos)}}c / ${{amountText(chaos/divine)}}d)`;
+            if(old)old.textContent=label;else{{const span=document.createElement('span');span.className='prospero-conversion';span.textContent=label;node.appendChild(span)}}
+          }}
+        }};
+        let travelBusy=false;
+        const unavailableListings=new Set();
+        const unavailableText=text=>/no longer available|item (?:is )?unavailable|item (?:does not|doesn't) exist|already sold/i.test(text||'');
+        const travelStatus=message=>{{let node=document.getElementById('prospero-status');if(!node){{node=document.createElement('div');node.id='prospero-status';document.body.appendChild(node)}}node.textContent=message;clearTimeout(node.hideTimer);node.hideTimer=setTimeout(()=>node.remove(),3500)}};
+        const directButton=(row,kind)=>[...row.querySelectorAll('.btn-group > button.direct-btn:not([disabled])')].find(button=>{{const label=(button.textContent||'').replace(/\s+/g,' ').trim().toLowerCase();return kind==='travel'?label==='travel to hideout':/teleport anyway|in demand/.test(label)}});
+        const listingPrice=row=>{{
+          const node=row.querySelector('[data-field="price"]');if(!node)return null;
+          const image=node.querySelector('.currency-image img');
+          const file=decodeURIComponent((image?.src||'').split('/').pop().split('?')[0]).split('.')[0].replaceAll('-',' ').replaceAll('_',' ');
+          const currency=normalize([image?.title,image?.alt,file].find(value=>value&&value.trim().toLowerCase()!=='orb')||'');
+          const raw=[...node.childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent.trim()).find(v=>/^[0-9][0-9.,]*$/.test(v));
+          const amount=Number((raw||node.textContent.match(/[0-9][0-9.,]*/)?.[0]||'').replaceAll(',',''));
+          return currency&&Number.isFinite(amount)&&amount>0?{{currency,amount}}:null;
+        }};
+        const cheapestListing=limit=>{{
+          const resultset=document.querySelector('.resultset');
+          if(!resultset)return null;
+          const rows=[...resultset.querySelectorAll('.row[data-id]:not(.exchange)')];
+          let listings=rows.filter(row=>!unavailableListings.has(row.getAttribute('data-id'))&&!row.classList.contains('expired')).map(row=>({{row,button:directButton(row,'travel'),price:listingPrice(row)}})).filter(item=>item.button&&item.price);
+          if(!listings.length)return null;
+          if(limit){{
+            const limitRate=rates[limit.currency];
+            if(listings.some(item=>item.price.currency!==limit.currency&&(!limitRate||!rates[item.price.currency])))return {{error:'Cannot compare threshold without exchange rates'}};
+            listings=listings.filter(item=>item.price.currency===limit.currency?item.price.amount<=limit.amount:item.price.amount*rates[item.price.currency]<=limit.amount*limitRate);
+            if(!listings.length)return {{error:'No hideout listing under threshold'}};
+          }}
+          const currencies=new Set(listings.map(item=>item.price.currency));
+          if(currencies.size>1&&listings.some(item=>!rates[item.price.currency]))return {{error:'Cannot compare these currencies without exchange rates'}};
+          listings.sort((a,b)=>{{const rate=currencies.size===1?1:rates[a.price.currency];const other=currencies.size===1?1:rates[b.price.currency];return a.price.amount*rate-b.price.amount*other}});
+          return listings[0];
+        }};
+        const travelCheapest=(confirmDemand,limit)=>{{
+          if(location.origin!=='https://www.pathofexile.com'||!location.pathname.startsWith('/trade')){{travelStatus('Hideout travel requires the PoE trade site');return}}
+          if(travelBusy)return;travelBusy=true;
+          let watch=null;let failureWatch=null;let timer=null;
+          const finish=message=>{{watch?.disconnect();failureWatch?.disconnect();clearTimeout(timer);travelBusy=false;travelStatus(message)}};
+          const attempt=()=>{{
+            const found=cheapestListing(limit);
+            if(!found)return;
+            if(found.error){{finish(found.error);return}}
+            watch?.disconnect();clearTimeout(timer);
+            const row=found.row;const button=directButton(row,'travel');
+            if(!button){{finish('Hideout travel is unavailable for that listing');return}}
+            const failed=()=>{{unavailableListings.add(row.getAttribute('data-id'));finish('Item no longer available. Ctrl+click again for the next cheapest.')}};
+            const checkFailure=records=>{{
+              if(row.classList.contains('expired')||unavailableText(row.textContent)){{failed();return}}
+              for(const record of records){{
+                const nodes=record.type==='characterData'?[record.target]:[...record.addedNodes];
+                if(nodes.some(node=>unavailableText(node.textContent)&&((node.parentElement||node).closest?.('.alert,.error,.notification,.toast,[role="alert"],.resultset')))){{failed();return}}
+              }}
+            }};
+            failureWatch=new MutationObserver(checkFailure);
+            failureWatch.observe(document.body,{{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class']}});
+            let confirmed=false;
+            const confirm=()=>{{if(!row.isConnected||confirmed)return;const next=directButton(row,'confirm');if(next){{confirmed=true;next.click()}}}};
+            if(confirmDemand){{watch=new MutationObserver(confirm);watch.observe(row,{{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['disabled']}})}}
+            timer=setTimeout(()=>finish(confirmed?'Teleport anyway confirmed':'Travel to Hideout requested'),4000);
+            button.click();
+            if(confirmDemand)confirm();
+          }};
+          watch=new MutationObserver(attempt);watch.observe(document.body,{{childList:true,subtree:true}});
+          timer=setTimeout(()=>finish('No priced hideout listing available'),5000);
+          attempt();
+        }};
+        setTimeout(()=>{{if(focused)updateIcon()}},900);
+        let lastLive = null;
+        let lastUrl = null;
+        let lastLeague = null;
+        let resultObserver = null;
+        let armTimer = null;
+        const armResults = () => {{
+          if (resultObserver) resultObserver.disconnect();
+          clearTimeout(armTimer);
+          if (!lastLive) return;
+          armTimer=setTimeout(() => {{
+            resultObserver=new MutationObserver(records => {{
+              if (!lastLive) return;
+              let newest=null;
+              for(const record of records) for(const node of record.addedNodes) if(node.nodeType===1) {{
+                const rows=node.matches(resultSelector)?[node]:[...node.querySelectorAll(resultSelector)];
+                if(rows.length)newest=rows[rows.length-1];
+              }}
+              if(newest) setTimeout(()=>{{
+                if(!lastLive)return;
+                const itemImage=newest.querySelector('img[src]');
+                const itemSource=itemImage?.currentSrc||itemImage?.src||'';
+                if(itemSource.startsWith('https://')&&itemSource!==lastIcon){{lastIcon=itemSource;window.ipc.postMessage('icon:{id}:'+itemSource)}}
+                const priceNode=newest.querySelector('[data-field="price"], .price, .price-container, [class*="price"]');
+                const image=priceNode?.querySelector('.currency-image img');
+                const imageFile=decodeURIComponent((image?.src||'').split('/').pop().split('?')[0]).split('.')[0].replaceAll('-',' ').replaceAll('_',' ');
+                const currency=[image?.title,image?.alt,imageFile].find(value=>value && !/^orb$/i.test(value.trim())) || '';
+                const directText=[...(priceNode?.childNodes||[])].filter(node=>node.nodeType===3).map(node=>node.textContent.trim()).find(value=>/^[0-9][0-9.,]*$/.test(value));
+                const amount=directText || (priceNode?.textContent||'').match(/[0-9][0-9.,]*/)?.[0] || '';
+                const price=(amount && currency ? amount+' '+currency : (priceNode?.innerText||priceNode?.textContent||'')).trim().slice(0,90);
+                const rowId=newest.getAttribute('data-id')||newest.closest('.row[data-id]')?.getAttribute('data-id')||newest.querySelector('.row[data-id]')?.getAttribute('data-id')||'';
+                window.ipc.postMessage('ping:{id}:'+JSON.stringify({{price,rowId}}));
+              }},80);
+            }});
+            resultObserver.observe(document.body,{{childList:true,subtree:true}});
+          }},800);
+        }};
+        let lowestTimer=null,lastLowest=null;
+        const regularLowest=()=>{{
+          const rows=[...document.querySelectorAll('.resultset .row[data-id]:not(.exchange):not(.expired)')];
+          const prices=rows.map(listingPrice).filter(Boolean);
+          if(!prices.length)return '';
+          const currencies=new Set(prices.map(price=>price.currency));
+          if(currencies.size>1&&prices.some(price=>!rates[price.currency]))return '';
+          prices.sort((a,b)=>a.amount*(currencies.size===1?1:rates[a.currency])-b.amount*(currencies.size===1?1:rates[b.currency]));
+          return amountText(prices[0].amount)+' '+prices[0].currency;
+        }};
+        const scanLowest=()=>{{if(lastLive||!focused)return;const value=regularLowest();if(value!==lastLowest){{lastLowest=value;window.ipc.postMessage('lowest:{id}:'+value)}}}};
+        const scheduleLowest=()=>{{clearTimeout(lowestTimer);if(focused&&!lastLive)lowestTimer=setTimeout(scanLowest,180)}};
+        const lowestObserver=new MutationObserver(records=>{{if(records.some(record=>{{const target=record.target.nodeType===1?record.target:record.target.parentElement;return target?.closest?.('.resultset')||[...record.addedNodes].some(node=>node.nodeType===1&&(node.matches?.('.resultset')||node.querySelector?.('.resultset')))}}))scheduleLowest()}});
+        const watchLowest=()=>{{lowestObserver.disconnect();if(focused&&!lastLive){{lowestObserver.observe(document.body,{{childList:true,subtree:true}});scheduleLowest()}}}};
+        const updateLive = () => {{
+          const url=location.origin+location.pathname+location.search+location.hash;
+          if(url!==lastUrl){{lastUrl=url;lastLowest=null;unavailableListings.clear();window.ipc.postMessage('url:{id}:'+url);scheduleLowest();}}
+          const league=location.pathname.match(/^\/trade(?:2)?\/(?:search|exchange)\/([^/]+)/i)?.[1]||'';
+          if(league!==lastLeague){{lastLeague=league;window.ipc.postMessage('league:{id}:'+decodeURIComponent(league));}}
+          const live = location.origin==='https://www.pathofexile.com'&&/\/trade(?:2)?\/.*\/live\/?$/i.test(location.pathname);
+          if (live !== lastLive) {{ lastLive=live; window.ipc.postMessage('live:{id}:'+(live?'1':'0')); armResults();watchLowest(); }}
+        }};
+        for (const method of ['pushState','replaceState']) {{
+          const original=history[method];
+          history[method]=function(...args) {{ const result=original.apply(this,args); updateLive(); return result; }};
+        }}
+        window.addEventListener('popstate',updateLive);
+        window.addEventListener('hashchange',updateLive);
+        document.addEventListener('click',() => setTimeout(updateLive,150),true);
+        updateLive();
+        window.addEventListener('message', e => {{
+          if(e.data && e.data.prosperoExpanded !== undefined) {{ focused=e.data.prosperoExpanded; control.textContent=focused?'−':'×'; control.title=focused?'Shrink to grid':'Make tile larger'; watchLowest();if(focused){{updateIcon();renderConversions()}} }}
+          if(e.data && e.data.prosperoPinging !== undefined) {{ title.classList.toggle('pinging',e.data.prosperoPinging); title.style.setProperty('--ping-color',e.data.prosperoColor || '#f05252'); }}
+          if(e.data && e.data.prosperoRates){{rates=e.data.prosperoRates;if(focused)renderConversions();scheduleLowest();}}
+          if(e.data && e.data.prosperoTravel)travelCheapest(!!e.data.prosperoConfirm,e.data.prosperoLimit||null);
+        }});
+        document.addEventListener('click',() => window.ipc.postMessage('ack:{id}'),true);
+        document.addEventListener('click', e => {{ if (!focused && e.isTrusted && !e.target.closest('#prospero-control,#prospero-menu,#prospero-address')) {{ e.preventDefault(); e.stopPropagation(); window.ipc.postMessage('focus:{id}'); }} }}, true);
+        document.addEventListener('keydown', e => {{ if(e.key==='Escape') {{ window.ipc.postMessage('restore:{id}'); }} }}, true);
+        document.addEventListener('keydown',e=>{{if(e.key==='Control'&&!e.repeat)window.ipc.postMessage('modifier:{id}:1')}},true);
+        document.addEventListener('keyup',e=>{{if(e.key==='Control')window.ipc.postMessage('modifier:{id}:0')}},true);
+        window.addEventListener('blur',()=>window.ipc.postMessage('modifier:{id}:0'));
+        document.addEventListener('wheel',e=>{{if(e.ctrlKey){{e.preventDefault();window.ipc.postMessage('zoom-step:{id}:'+(e.deltaY<0?'1':'-1'))}}}},{{capture:true,passive:false}});
+        document.addEventListener('contextmenu', e => {{
+          e.preventDefault(); const old=document.getElementById('prospero-menu'); if(old) old.remove();
+          const menu=document.createElement('div'); menu.id='prospero-menu'; menu.style.left=Math.min(e.clientX,innerWidth-135)+'px'; menu.style.top=Math.min(e.clientY,innerHeight-85)+'px';
+          for(const [label,command] of [['Reload','reload'],['Close','close']]){{ const b=document.createElement('button');b.textContent=label;b.onclick=()=>{{menu.remove();window.ipc.postMessage(command+':{id}')}};menu.appendChild(b); }}
+          document.body.appendChild(menu);
+        }});
+        document.addEventListener('click',e=>{{const m=document.getElementById('prospero-menu');if(m&&!m.contains(e.target))m.remove()}});
+        window.ipc.postMessage('trade-ready:{id}');
+      }};
+      if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',install,{{once:true}});else install();
+    }})();"#)
+}
+
+fn suspend_webview(view:&WebView) {
+    let _=view.set_visible(false);
+    if let Ok(core)=view.webview().cast::<ICoreWebView2_19>() {let _=unsafe{core.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)};}
+    if let Ok(core)=view.webview().cast::<ICoreWebView2_3>() {
+        let callback=TrySuspendCompletedHandler::create(Box::new(|_,_|Ok(())));
+        if let Err(error)=unsafe{core.TrySuspend(&callback)}{eprintln!("Could not suspend WebView2: {error}");}
+    }
+}
+
+fn resume_webview(view:&WebView) {
+    if let Ok(core)=view.webview().cast::<ICoreWebView2_3>() {if let Err(error)=unsafe{core.Resume()}{eprintln!("Could not resume WebView2: {error}");}}
+}
+
+impl App {
+    fn accept_shortcut_key(&mut self,key:u8) {
+        if self.gate_open{return}
+        if advance_gate(&mut self.gate_step,&mut self.gate_started,key,Instant::now()){self.gate_open=true;self.update_session_settings();self.save_session_state();}
+    }
+    fn hide_to_tray(&mut self) {
+        if self.tray_hidden{return}
+        self.tray_hidden=true;
+        self.window.set_visible(false);
+        for session in &mut self.sessions {
+            session.pinging=false;session.pulse_deadline=None;session.travel_pending=false;
+            session.visible_state=None;
+            suspend_webview(&session.view);
+        }
+        suspend_webview(&self.shell);
+    }
+
+    fn open_from_tray(&mut self) {
+        if self.tray_hidden {
+            self.tray_hidden=false;
+            resume_webview(&self.shell);
+            let _=self.shell.set_visible(true);
+            for session in &self.sessions {resume_webview(&session.view);}
+            self.window.set_visible(true);
+            self.layout();
+            self.update_sidebar();
+            for session in &self.sessions {self.send_session_rates(session.id);}
+        } else {self.window.set_visible(true);}
+        self.window.set_minimized(false);
+        self.window.set_focus();
+    }
+    fn new(window: Window, proxy: EventLoopProxy<Command>) -> wry::Result<Self> {
+        let mut context = WebContext::new(Some(profile_dir()));
+        let shell_html = r##"<!doctype html><html><head><meta name="color-scheme" content="dark"><style>
+          *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;background:#15171b;color:#ddd;font-family:Segoe UI,sans-serif}
+          @font-face{font-family:'Pirata One';src:url(data:font/ttf;base64,__PIRATA_DATA__) format('truetype');font-display:block}
+          #titlebar{position:fixed;inset:0 0 auto;height:72px;z-index:70;display:flex;align-items:center;gap:8px;padding:0 8px 0 4px;background:#1b1d21;border-bottom:1px solid #3b342d;box-shadow:0 2px 12px #0007;user-select:none}
+          #title-drag{display:flex;align-items:center;gap:10px;min-width:0;flex:1;height:100%;cursor:default}#app-logo{width:64px;height:64px;object-fit:contain;flex:none;pointer-events:none}#brand-name{font:30px 'Pirata One',Georgia,serif;letter-spacing:.4px;color:#e3c78d;text-shadow:0 1px 3px #000;white-space:nowrap;pointer-events:none}
+          .window-button{width:38px;height:34px;flex:none;border:0;border-radius:5px;background:transparent;color:#c9cdd3;cursor:pointer;font:17px Segoe UI,sans-serif}.window-button:hover{background:#363b42;color:#fff}#window-close:hover{background:#a63c3c}.resize-edge{position:fixed;z-index:90;touch-action:none}.resize-edge.side{top:10px;bottom:10px;width:5px;cursor:ew-resize}.resize-edge.horizontal{left:10px;right:10px;height:5px;cursor:ns-resize}.resize-edge.corner{width:10px;height:10px}.resize-edge[data-direction=NorthWest],.resize-edge[data-direction=SouthEast]{cursor:nwse-resize}.resize-edge[data-direction=NorthEast],.resize-edge[data-direction=SouthWest]{cursor:nesw-resize}
+          #panel{position:absolute;top:82px;right:10px;bottom:10px;display:flex;flex-direction:column;gap:8px;min-width:150px}
+          #divider{position:fixed;top:82px;bottom:10px;width:10px;z-index:30;cursor:col-resize;background:#282c32;border-left:1px solid #41464e;border-right:1px solid #41464e;touch-action:none;display:none}#divider:hover,#divider.dragging{background:#8b7656}body.focused #divider{display:block}
+          #options-button{border:1px solid #454b54;border-radius:5px;background:#22262d;color:#c9cdd3;padding:6px 9px;cursor:pointer;font:12px Segoe UI,sans-serif}#options-button:hover{background:#343a43}#options{position:absolute;z-index:75;top:76px;right:10px;width:245px;padding:12px;border:1px solid #5a626c;border-radius:7px;background:#252a31;box-shadow:0 8px 24px #000a;font:12px Segoe UI,sans-serif}#options[hidden]{display:none}#options label{display:block;margin:9px 0 5px;color:#c8ccd2}#options select{width:100%;padding:6px;background:#15191f;color:#eee;border:1px solid #59616c;border-radius:4px}#options .check{display:flex;align-items:center;gap:7px;cursor:pointer}#options .check input{margin:0;accent-color:#b59760}#options .sub{padding-left:15px}#options .sub:has(input:disabled){opacity:.5}#options hr{border:0;border-top:1px solid #4b525c;margin:12px 0}#data-usage{margin-top:10px;color:#aeb6c0}
+          #heading{display:flex;align-items:center;justify-content:space-between;font-size:13px;color:#8e959f;padding:2px 4px}#close-all{border:1px solid #6b4343;border-radius:4px;background:#382527;color:#e6b9b9;padding:4px 8px;cursor:pointer;font:11px Segoe UI,sans-serif}#close-all:hover{background:#593035;color:#fff}#rate{font-size:14px;color:#d3b36d;padding:4px}#sessions{overflow:auto;min-height:0;flex:0 1 auto;scrollbar-width:thin}
+          #tabs{display:flex;gap:4px}#tabs button{flex:1;padding:7px;border:1px solid #444b55;border-radius:5px;background:#22262c;color:#b9c0ca;cursor:pointer}#tabs button.active{border-color:#b99760;color:#fff;background:#373025}#loadouts{display:none;min-height:0;min-width:0;flex:1;overflow-y:auto;overflow-x:hidden}#panel.loadout-mode #sessions,#panel.loadout-mode #heading,#panel.loadout-mode #add{display:none}#panel.loadout-mode #loadouts{display:block}#loadout-form{display:grid;grid-template-columns:1fr 45px 44px;gap:5px;margin:7px 0}#loadout-form input,#loadout-form select,#loadout-filter{min-width:0;padding:7px;border:1px solid #505763;border-radius:4px;background:#171b20;color:#eee}#loadout-category,#loadout-form select,#loadout-picks{grid-column:span 3}#loadout-picks{display:none;max-height:140px;overflow:auto;font-size:11px}#loadout-picks label{display:block;padding:2px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#loadout-form button{grid-column:span 3;padding:8px;border:1px solid #8f784f;border-radius:4px;background:#393123;color:#eee;cursor:pointer}.loadout-card{padding:9px;margin:8px 0;border:1px solid #414955;border-left:4px solid var(--loadout-color);border-radius:5px;background:#22262d}.loadout-card strong{font-size:13px}.loadout-card small{display:block;color:#aab1bc;margin:4px 0 8px}.loadout-actions{display:flex;gap:5px}.loadout-actions button{flex:1;padding:5px;border:1px solid #515b68;border-radius:4px;background:#303640;color:#eee;cursor:pointer}
+          .session-line{display:flex;align-items:flex-start;gap:6px;margin-bottom:8px}.item-icon{width:30px;height:30px;flex:none;object-fit:contain;border-radius:4px;background:#0e1115}.session-stack{flex:1;min-width:0}.row{display:flex;min-width:0;align-items:center;gap:3px;border:1px solid #343942;border-radius:5px;background:#202329;min-height:38px}.session-meta{padding:4px 7px 0;color:#9ba3ad;font-size:11px;line-height:16px}.session-meta div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.session-meta strong{color:#d9dde2;font-weight:500}
+          .row.active{border-color:#9d875a;background:#2e2a24}.select{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:9px;border:0;background:transparent;color:#eee;cursor:pointer;font:13px Segoe UI,sans-serif}
+          .queued{opacity:.7;border-style:dashed}.queue-status{flex:none;color:#b99760;font:11px Segoe UI,sans-serif;padding:0 7px}.unread{background:#b73c3c;color:#fff;border-radius:10px;min-width:17px;padding:2px 5px;text-align:center;font:700 11px Segoe UI,sans-serif;white-space:nowrap}.live{color:#f05252;font:700 11px Segoe UI,sans-serif;white-space:nowrap;margin-left:5px}
+          @keyframes pingPulse{0%,100%{background:#202329}50%{background:color-mix(in srgb,var(--ping-color,#f05252) 48%,#202329)}}
+          .row.pinging{animation:pingPulse 2.8s ease-in-out infinite;animation-delay:var(--pulse-offset,0ms)}
+          .small{width:27px;height:27px;border:0;background:transparent;color:#9ba2ab;cursor:pointer;font:18px Segoe UI,sans-serif}.small:hover,.select:hover{color:white;background:#383d45}
+          #menu{position:fixed;z-index:50;width:max-content;min-width:230px;max-width:calc(100vw - 16px);box-sizing:border-box;white-space:nowrap;max-height:min(70vh,440px);overflow:auto;padding:6px;border:1px solid #747b86;border-radius:6px;background:#252a31;box-shadow:0 8px 24px #000a}#menu[hidden]{display:none}#menu button,#menu .color-option{display:flex;justify-content:space-between;align-items:center;position:relative;width:100%;padding:8px;border:0;background:transparent;color:#e7e7e7;text-align:left;cursor:pointer;font:13px Segoe UI,sans-serif}#menu button{gap:20px}#menu button span{flex:none}#menu button:hover,#menu .color-option:hover{background:#3c434d}#menu .selected{color:#f0ce82}#menu .separator{height:1px;background:#555d67;margin:5px 2px}#menu input[type=color]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}#menu input[type=text]{width:100%;padding:7px;background:#15191f;border:1px solid #747b86;border-radius:4px;color:#eee}#menu .hint{padding:6px 8px;color:#aeb6c0;font:11px Segoe UI,sans-serif}
+          #sound-browser{position:absolute;z-index:40;top:82px;right:10px;bottom:10px;display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid #555d67;border-radius:7px;background:#1d2127;box-shadow:0 8px 24px #000a}#sound-browser[hidden]{display:none}
+          #sound-filter{width:100%;padding:8px;border:1px solid #4c535e;border-radius:5px;background:#12161b;color:#eee;outline:none}#sound-filter:focus{border-color:#a48a60}
+          #browser-head{display:flex;justify-content:space-between;align-items:center;font-size:14px;font-weight:600}#browser-close{border:0;background:transparent;color:#bbb;font-size:22px;cursor:pointer}#browser-content{overflow:auto;min-height:0;flex:1}#browser-content h4{margin:14px 2px 7px;color:#aeb6c0;font-size:11px;text-transform:uppercase}#browser-content h4:first-child{margin-top:0}.sound-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(115px,1fr));gap:7px}.sound-tile{display:flex;align-items:center;gap:5px;min-width:0;min-height:53px;padding:6px;border:1px solid #414751;border-radius:5px;background:#292e36;color:#eee;cursor:pointer}.sound-tile:hover{background:#373e48}.sound-tile.selected{border-color:#d3aa65}.sound-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;text-align:left}.preview{width:28px;height:28px;flex:none;border:1px solid #626a75;border-radius:4px;background:#20252c;color:white;cursor:pointer}.preview:hover{background:#4a535f}.favorite-star{color:#e9bb60}
+          #add{align-self:stretch;width:100%;height:76px;border:1px dashed #50545c;border-radius:8px;background:#202329;color:#aeb5c0;font-size:32px;cursor:pointer;flex:none}#add:hover{background:#30343b;color:white}
+          body.empty #panel{left:0;right:0;top:82px;bottom:0;width:auto!important;align-items:center;justify-content:center}body.empty #add{align-self:center;width:min(320px,calc(100vw - 40px))}body.empty #heading,body.empty #sessions,body.empty #rate{display:none}body.empty #panel.loadout-mode{align-items:stretch;justify-content:flex-start;width:min(600px,calc(100% - 24px))!important}body.empty #panel.loadout-mode #rate{display:block}
+          body.overview #panel{left:50%;right:auto;transform:translateX(-50%);width:min(600px,calc(100% - 24px))!important}
+          body.overview #sound-browser{left:50%;right:auto;transform:translateX(-50%);width:min(600px,calc(100% - 24px))!important}
+        </style></head><body class="empty"><div id="titlebar"><div id="title-drag"><img id="app-logo" src="data:image/png;base64,__LOGO_DATA__" alt=""><span id="brand-name">Prospero</span></div><button id="options-button" title="Options">⚙ Options</button><button id="window-minimize" class="window-button" title="Minimize">−</button><button id="window-maximize" class="window-button" title="Maximize">□</button><button id="window-close" class="window-button" title="Close">×</button></div><div class="resize-edge horizontal" data-direction="North" style="top:0"></div><div class="resize-edge horizontal" data-direction="South" style="bottom:0"></div><div class="resize-edge side" data-direction="West" style="left:0"></div><div class="resize-edge side" data-direction="East" style="right:0"></div><div class="resize-edge corner" data-direction="NorthWest" style="top:0;left:0"></div><div class="resize-edge corner" data-direction="NorthEast" style="top:0;right:0"></div><div class="resize-edge corner" data-direction="SouthWest" style="bottom:0;left:0"></div><div class="resize-edge corner" data-direction="SouthEast" style="bottom:0;right:0"></div><div id="panel"><div id="rate" title="Last completed exchange hour">1d : —c</div><div id="tabs"><button id="sessions-tab" class="active">Sessions</button><button id="loadouts-tab">Loadouts</button></div><div id="heading"><span>Trade sessions</span><button id="close-all" title="Close all open and queued trades">Close all</button></div><div id="sessions"></div><div id="loadouts"><div id="loadout-form"><input id="loadout-name" placeholder="Loadout name" maxlength="80"><input id="loadout-icon" placeholder="Icon" maxlength="4" value="⚔"><input id="loadout-color" type="color" value="#b99760"><input id="loadout-category" placeholder="Category (e.g. Maps)" maxlength="50"><select id="loadout-scope"><option value="all">Save all open sessions</option><option value="selected">Save current search</option><option value="picked">Save checked searches</option></select><div id="loadout-picks"></div><button id="save-loadout">Save loadout</button></div><input id="loadout-filter" type="search" placeholder="Filter loadouts or categories" style="width:100%"><div id="loadout-list"></div></div><button id="add" title="New trade session">+</button></div><div id="divider" title="Drag to resize sessions"></div><div id="options" hidden><strong>Options</strong><label for="notification-mode">Notifications</label><select id="notification-mode"><option value="sound-flash">Sound + flash</option><option value="flash">Flash only</option><option value="sound">Ping only</option></select><label for="notification-cooldown">Notification cooldown</label><select id="notification-cooldown"><option value="0">None</option><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option></select><label for="close-behavior">Closing behavior</label><select id="close-behavior"><option value="tray">To tray</option><option value="exit">Close program</option></select><hr><label class="check"><input id="keep-sessions" type="checkbox">Restore trade sessions on launch</label><label class="check sub"><input id="restart-live" type="checkbox">Restart live searches automatically</label><label class="check sub"><input id="only-live" type="checkbox">Keep only live searches</label><hr><label class="check"><input id="teleport-anyway" type="checkbox">Teleport anyway if in demand</label><hr><label for="retention">Keep GGG exchange data</label><select id="retention"><option value="0">Don't keep on disk</option><option value="1">1 hour</option><option value="24">24 hours</option><option value="168">7 days</option><option value="720">30 days</option></select><div id="data-usage">Stored snapshots: 0 · 0 B</div></div><div id="menu" hidden></div><div id="sound-browser" hidden><div id="browser-head"><span>Choose ping sound</span><button id="browser-close" title="Close">×</button></div><input id="sound-filter" type="search" placeholder="Find a sound…"><div id="browser-content"></div></div><script>
+          const list=document.getElementById('sessions');
+          const titleDrag=document.getElementById('title-drag');
+          titleDrag.onpointerdown=e=>{if(e.button===0)window.ipc.postMessage('window-drag:0')};
+          titleDrag.ondblclick=()=>window.ipc.postMessage('window-maximize:0');
+          for(const [id,command] of [['window-minimize','window-minimize'],['window-maximize','window-maximize'],['window-close','window-close']])document.getElementById(id).onclick=()=>window.ipc.postMessage(command+':0');
+          for(const edge of document.querySelectorAll('.resize-edge'))edge.onpointerdown=e=>{if(e.button===0)window.ipc.postMessage('window-resize:0:'+edge.dataset.direction)};
+          window.setMaximized=value=>{const button=document.getElementById('window-maximize');button.textContent=value?'❐':'□';button.title=value?'Restore':'Maximize'};
+          const panel=document.getElementById('panel'),loadoutList=document.getElementById('loadout-list');let loadouts=[],activeSession=null;
+          const showTab=mode=>{panel.classList.toggle('loadout-mode',mode==='loadouts');document.getElementById('sessions-tab').classList.toggle('active',mode==='sessions');document.getElementById('loadouts-tab').classList.toggle('active',mode==='loadouts')};
+          document.getElementById('sessions-tab').onclick=()=>showTab('sessions');document.getElementById('loadouts-tab').onclick=()=>showTab('loadouts');
+          const renderLoadouts=()=>{loadoutList.replaceChildren();const filter=document.getElementById('loadout-filter').value.toLowerCase().trim();const visible=loadouts.filter(item=>(item.name+' '+item.category).toLowerCase().includes(filter)).sort((a,b)=>(a.category||'').localeCompare(b.category||'')||a.name.localeCompare(b.name));let category=null;for(const item of visible){if(item.category!==category){category=item.category;const h=document.createElement('div');h.className='hint';h.textContent=category||'Uncategorized';loadoutList.appendChild(h)}const card=document.createElement('div');card.className='loadout-card';card.style.setProperty('--loadout-color',item.color);const title=document.createElement('strong');title.textContent=(item.icon||'⚔')+' '+item.name;card.appendChild(title);const detail=document.createElement('small');detail.textContent=item.entries.length+' saved '+(item.entries.length===1?'search':'searches')+' · '+item.entries.map(entry=>entry.title).join(', ');card.appendChild(detail);const actions=document.createElement('div');actions.className='loadout-actions';for(const [label,action] of [['Open',()=>{showTab('sessions');window.ipc.postMessage('load-loadout:0:'+item.id)}],['Replace',()=>{if(confirm('Replace all open sessions with '+item.name+'?')){showTab('sessions');window.ipc.postMessage('replace-loadout:0:'+item.id)}}],['Delete',()=>{if(confirm('Delete loadout '+item.name+'?'))window.ipc.postMessage('delete-loadout:0:'+item.id)}]]){const b=document.createElement('button');b.textContent=label;b.onclick=action;actions.appendChild(b)}card.appendChild(actions);loadoutList.appendChild(card)}if(!visible.length)loadoutList.textContent=loadouts.length?'No matching loadouts':'No loadouts saved yet'};
+          document.getElementById('loadout-scope').onchange=e=>{document.getElementById('loadout-picks').style.display=e.target.value==='picked'?'block':'none'};
+          window.setLoadouts=items=>{loadouts=items;renderLoadouts()};document.getElementById('loadout-filter').oninput=renderLoadouts;
+          document.getElementById('save-loadout').onclick=()=>{const name=document.getElementById('loadout-name').value.trim();if(!name){document.getElementById('loadout-name').focus();return}const scope=document.getElementById('loadout-scope').value;if(scope==='selected'&&activeSession===null){alert('Select a trade session first');return}if(scope==='picked'&&!pickedSessions.size){alert('Check at least one search');return}const payload={name,category:document.getElementById('loadout-category').value.trim(),icon:document.getElementById('loadout-icon').value.trim(),color:document.getElementById('loadout-color').value,session:scope==='selected'?activeSession:null,sessions:scope==='picked'?[...pickedSessions]:null};window.ipc.postMessage('save-loadout:0:'+JSON.stringify(payload));document.getElementById('loadout-name').value=''};
+          const options=document.getElementById('options'),retention=document.getElementById('retention');
+          const keepSessions=document.getElementById('keep-sessions'),restartLive=document.getElementById('restart-live'),onlyLive=document.getElementById('only-live');
+          const teleportAnyway=document.getElementById('teleport-anyway');
+          const notificationMode=document.getElementById('notification-mode'),notificationCooldown=document.getElementById('notification-cooldown');
+          const closeBehavior=document.getElementById('close-behavior');window.setCloseBehavior=toTray=>{closeBehavior.value=toTray?'tray':'exit';document.getElementById('window-close').title=toTray?'Close to tray':'Close program'};closeBehavior.onchange=()=>window.ipc.postMessage('close-behavior:0:'+closeBehavior.value);
+          window.setNotificationSettings=(mode,cooldown)=>{notificationMode.value=mode;notificationCooldown.value=String(cooldown)};
+          notificationMode.onchange=()=>window.ipc.postMessage('notification-mode:0:'+notificationMode.value);
+          notificationCooldown.onchange=()=>window.ipc.postMessage('notification-cooldown:0:'+notificationCooldown.value);
+          window.setSessionSettings=(keep,restart,only,anyway)=>{keepSessions.checked=keep;restartLive.checked=restart;onlyLive.checked=only;restartLive.disabled=!keep;onlyLive.disabled=!keep;teleportAnyway.checked=anyway};
+          for(const [node,key] of [[keepSessions,'enabled'],[restartLive,'restart_live'],[onlyLive,'only_live']])node.onchange=()=>{if(node===keepSessions){restartLive.disabled=!node.checked;onlyLive.disabled=!node.checked}window.ipc.postMessage('session-setting:0:'+key+'='+(node.checked?'1':'0'))};
+          teleportAnyway.onchange=()=>window.ipc.postMessage('session-setting:0:teleport_anyway='+(teleportAnyway.checked?'1':'0'));
+          document.getElementById('options-button').onclick=e=>{e.stopPropagation();options.hidden=!options.hidden};
+          retention.onchange=()=>window.ipc.postMessage('retention:0:'+retention.value);
+          window.setDataUsage=(hours,count,bytes)=>{retention.value=String(hours);const size=bytes<1024?bytes+' B':bytes<1048576?(bytes/1024).toFixed(1)+' KB':(bytes/1048576).toFixed(1)+' MB';document.getElementById('data-usage').textContent='Stored snapshots: '+count+' · '+size};
+          document.addEventListener('click',e=>{if(!options.hidden&&!options.contains(e.target)&&e.target.id!=='options-button')options.hidden=true});
+          window.setRate=(value,tip)=>{const node=document.getElementById('rate');node.textContent=value;node.title=tip};
+          const menu=document.getElementById('menu');let menuPoint=[0,0];
+          let gateOpen=false;window.setGate=value=>{gateOpen=!!value};
+          let controlHeld=false;
+          window.setControlHeld=held=>{if(controlHeld===held)return;controlHeld=held;for(const select of list.querySelectorAll('.select')){select.textContent=held?'[Click to teleport to cheapest]':select.dataset.title;select.title=select.textContent}};
+          document.addEventListener('keydown',e=>{if(e.key==='Control')window.setControlHeld(true)},true);
+          document.addEventListener('keydown',e=>{if(!e.repeat)window.ipc.postMessage('shortcut-key:0:'+(e.code==='ArrowDown'?1:e.code==='KeyA'?2:0))},true);
+          document.addEventListener('keyup',e=>{if(e.key==='Control')window.setControlHeld(false)},true);
+          window.addEventListener('blur',()=>window.setControlHeld(false));
+          const divider=document.getElementById('divider');
+          window.setSidebar=(width,mode)=>{document.getElementById('panel').style.width=width+'px';document.getElementById('sound-browser').style.width=width+'px';divider.style.right=(width+10)+'px';document.body.className=mode};
+          let drag=null;
+          divider.onpointerdown=e=>{drag={x:e.clientX,width:parseInt(document.getElementById('panel').style.width,10),last:0};divider.setPointerCapture(e.pointerId);divider.classList.add('dragging');e.preventDefault()};
+          divider.onpointermove=e=>{if(!drag)return;const width=Math.max(160,Math.min(900,Math.round(drag.width+drag.x-e.clientX)));if(width!==drag.last){drag.last=width;window.ipc.postMessage('sidebar:0:'+width)}};
+          const endDrag=e=>{if(!drag)return;const width=drag.last||drag.width;drag=null;divider.classList.remove('dragging');if(divider.hasPointerCapture(e.pointerId))divider.releasePointerCapture(e.pointerId);window.ipc.postMessage('sidebar-done:0:'+width)};
+          divider.onpointerup=endDrag;divider.onpointercancel=endDrag;
+          window.setSessions=(sessions,active)=>{const scroll=list.scrollTop;list.replaceChildren();for(const session of sessions){const line=document.createElement('div');line.className='session-line';const icon=document.createElement('img');icon.className='item-icon';icon.alt='';if(session.icon)icon.src=session.icon;else icon.style.visibility='hidden';line.appendChild(icon);const stack=document.createElement('div');stack.className='session-stack';const row=document.createElement('div');row.className='row'+(session.id===active?' active':'')+(session.pinging?' pinging':'');row.style.setProperty('--ping-color',session.color);if(session.pinging)row.style.setProperty('--pulse-offset','-'+session.pulse_elapsed+'ms');if(session.queued){row.classList.add('queued');const label=document.createElement('span');label.className='select';label.textContent=session.title;row.appendChild(label);const status=document.createElement('span');status.className='queue-status';status.textContent='Queued';row.appendChild(status);const cancel=document.createElement('button');cancel.className='small';cancel.textContent='×';cancel.title='Remove queued search';cancel.onclick=()=>window.ipc.postMessage('close-queued:0:'+session.queue_index);row.appendChild(cancel);stack.appendChild(row);line.appendChild(stack);list.appendChild(line);continue}line.oncontextmenu=e=>{e.preventDefault();menuPoint=[e.clientX,e.clientY];window.ipc.postMessage('menu:'+session.id)};const select=document.createElement('button');select.className='select';select.dataset.title=session.title;select.textContent=controlHeld?'[Click to teleport to cheapest]':session.title;select.title=select.textContent;select.onclick=e=>window.ipc.postMessage((e.ctrlKey?'travel:':'select:')+session.id);row.appendChild(select);if(session.live){const live=document.createElement('span');live.className='live';live.textContent='[LIVE]';row.appendChild(live);if(session.unread){const badge=document.createElement('span');badge.className='unread';badge.textContent=session.unread>99?'99+':String(session.unread);badge.title=session.unread+' unread live-search pings';row.appendChild(badge)}}for(const [label,command,tip] of [['↻','reload','Reload'],['×','close','Close']]){const b=document.createElement('button');b.className='small';b.textContent=label;b.title=tip;b.onclick=()=>window.ipc.postMessage(command+':'+session.id);row.appendChild(b)}stack.appendChild(row);const meta=document.createElement('div');meta.className='session-meta';for(const [label,value] of [['Price',session.price],['Lowest',session.lowest]]){const line=document.createElement('div');const strong=document.createElement('strong');strong.textContent=label+': ';line.appendChild(strong);line.appendChild(document.createTextNode(value||'—'));line.title=value||'';meta.appendChild(line)}stack.appendChild(meta);line.appendChild(stack);list.appendChild(line)}list.scrollTop=scroll};
+          const pickedSessions=new Set(),picks=document.getElementById('loadout-picks');
+          const originalSetSessions=window.setSessions;window.setSessions=(sessions,active)=>{activeSession=active;originalSetSessions(sessions,active);picks.replaceChildren();for(const session of sessions){if(session.queued)continue;const label=document.createElement('label');const check=document.createElement('input');check.type='checkbox';check.checked=pickedSessions.has(session.id);check.onchange=()=>{if(check.checked)pickedSessions.add(session.id);else pickedSessions.delete(session.id)};label.append(check,document.createTextNode(' '+session.title));picks.appendChild(label)}};
+          window.showSessionMenu=(id,sounds,color,sound,soundDisabled,pulseDisabled,pulseLength,favorites,threshold,autoTravel,zoomOverride,defaultZoom,notifyMode,notifyCooldown,globalMode,globalCooldown)=>{
+            const positionMenu=()=>{if(menu.hidden)return;menu.style.left=Math.max(8,Math.min(menuPoint[0],innerWidth-menu.offsetWidth-8))+'px';menu.style.top=Math.max(8,Math.min(menuPoint[1],innerHeight-menu.offsetHeight-8))+'px'};
+            const button=(label,onClick,mark='')=>{const b=document.createElement('button');const text=document.createElement('span');text.textContent=label;b.appendChild(text);const status=document.createElement('span');status.textContent=mark;b.appendChild(status);b.onclick=e=>{e.stopPropagation();onClick();positionMenu()};menu.appendChild(b)};
+            const show=()=>{menu.replaceChildren();
+              button('Save search to loadout',()=>{activeSession=id;document.getElementById('loadout-scope').value='selected';menu.hidden=true;showTab('loadouts');document.getElementById('loadout-name').focus()},'→');
+              button('Price threshold',showThreshold,threshold||'Off');
+              if(gateOpen)button(String.fromCharCode(...[67,127,101,114,100,127,120,123,115,55,118,98,99,120,55,67,71].map(n=>n^23)),()=>{if(!threshold){showThreshold();return}autoTravel=!autoTravel;window.ipc.postMessage('m2:'+id+':'+(autoTravel?'1':'0'));show()},autoTravel?'[✓]':'[  ]');
+              const thresholdSeparator=document.createElement('div');thresholdSeparator.className='separator';menu.appendChild(thresholdSeparator);
+              button('Trade view scale',()=>showZoom(false),Math.round((zoomOverride??defaultZoom)*100)+'% ›');
+              button('Global default scale',()=>showZoom(true),Math.round(defaultZoom*100)+'% ›');
+              const zoomSeparator=document.createElement('div');zoomSeparator.className='separator';menu.appendChild(zoomSeparator);
+              button('Notification mode',showNotificationModes,({'sound-flash':'Sound + flash','flash':'Flash only','sound':'Ping only'}[notifyMode||globalMode])+' ›');
+              button('Notification cooldown',showNotificationCooldowns,(notifyCooldown===null?'Global: ':'')+(notifyCooldown??globalCooldown)+'s ›');
+              const selected=[['until','Until checked'],['15s','15s'],['30s','30s'],['1m','1m'],['5m','5m'],['15m','15m'],['1h','1hr']].find(([code])=>code===pulseLength);
+              button('Pulse length',showLengths,(selected?.[1]||'Until checked')+' ›');
+              button('Disable Ping Sounds',()=>{soundDisabled=!soundDisabled;window.ipc.postMessage('sound-disabled:'+id+':'+(soundDisabled?'1':'0'));show(false)},soundDisabled?'[✓]':'[  ]');
+              button('Disable Ping Pulse',()=>{pulseDisabled=!pulseDisabled;window.ipc.postMessage('pulse-disabled:'+id+':'+(pulseDisabled?'1':'0'));show(false)},pulseDisabled?'[✓]':'[  ]');
+              const separator=document.createElement('div');separator.className='separator';menu.appendChild(separator);
+              const choice=document.createElement('div');choice.className='color-option';choice.textContent='Change pulse color';const swatch=document.createElement('span');swatch.style.cssText='width:17px;height:17px;border-radius:3px;border:1px solid #fff8;background:'+color;choice.appendChild(swatch);const picker=document.createElement('input');picker.type='color';picker.value=color;picker.oninput=()=>{color=picker.value;swatch.style.background=color;window.ipc.postMessage('color:'+id+':'+color)};picker.onchange=()=>menu.hidden=true;choice.appendChild(picker);menu.appendChild(choice);
+              button('Change pulse tone',()=>{menu.hidden=true;window.openSoundBrowser(id,sounds,sound,favorites)},'›');
+              menu.hidden=false;positionMenu()};
+            const showNotificationModes=()=>{menu.replaceChildren();button('← Back',show);for(const [code,label] of [[null,'Use global default'],['sound-flash','Sound + flash'],['flash','Flash only'],['sound','Ping only']])button(label,()=>{notifyMode=code;window.ipc.postMessage('notification-mode:'+id+':'+(code||'default'));show()},notifyMode===code?'✓':'')};
+            const showNotificationCooldowns=()=>{menu.replaceChildren();button('← Back',show);for(const [value,label] of [[null,'Use global default'],[0,'None'],[5,'5 seconds'],[10,'10 seconds'],[15,'15 seconds'],[30,'30 seconds'],[60,'1 minute'],[120,'2 minutes'],[300,'5 minutes']])button(label,()=>{notifyCooldown=value;window.ipc.postMessage('notification-cooldown:'+id+':'+(value===null?'default':value));show()},notifyCooldown===value?'✓':'')};
+            const showLengths=()=>{menu.replaceChildren();button('← Back',show);for(const [code,label] of [['until','Until checked'],['15s','15s'],['30s','30s'],['1m','1m'],['5m','5m'],['15m','15m'],['1h','1hr']])button(label,()=>{pulseLength=code;menu.hidden=true;window.ipc.postMessage('pulse-length:'+id+':'+code)},code===pulseLength?'✓':'')};
+            const showThreshold=()=>{menu.replaceChildren();button('← Back',show);const input=document.createElement('input');input.type='text';input.placeholder='1d or 150 chaos';input.value=threshold||'';menu.appendChild(input);const hint=document.createElement('div');hint.className='hint';hint.textContent='Maximum price: chaos or divine';menu.appendChild(hint);button('Save threshold',()=>{const value=input.value.trim();const match=value.match(/^([0-9][0-9,.]*)\s*(d|div|divine|c|chaos)(?:\s+orb)?$/i);if(!match||!Number.isFinite(Number(match[1].replaceAll(',','')))||Number(match[1].replaceAll(',',''))<=0){hint.textContent='Use a positive amount, e.g. 1d or 150 chaos';return}threshold=value;window.ipc.postMessage('threshold:'+id+':'+value);show()});button('Clear threshold',()=>{threshold='';autoTravel=false;window.ipc.postMessage('threshold:'+id+':');window.ipc.postMessage('m2:'+id+':0');show()});input.focus()};
+            const showZoom=global=>{menu.replaceChildren();button('← Back',show);if(!global)button('Use global default',()=>{zoomOverride=null;window.ipc.postMessage('zoom:'+id+':default');show()},zoomOverride===null?'✓':'');for(const value of [.5,.67,.75,.8,.9,1,1.1,1.25,1.5,1.75,2])button(Math.round(value*100)+'%',()=>{if(global){defaultZoom=value;window.ipc.postMessage('default-zoom:0:'+value)}else{zoomOverride=value;window.ipc.postMessage('zoom:'+id+':'+value)}show()},Math.abs((global?defaultZoom:zoomOverride)-value)<.001?'✓':'')};
+            show();
+          };
+          const browser=document.getElementById('sound-browser'),content=document.getElementById('browser-content'),soundFilter=document.getElementById('sound-filter');
+          let browserState=null,previewAudio=null,previewName=null;const previewButtons=new Map();
+          const markPreview=(file,playing)=>{for(const button of previewButtons.get(file)||[])button.textContent=playing?'Ⅱ':'▶'};
+          const stopPreview=()=>{if(previewAudio){const audio=previewAudio;previewAudio=null;audio.onended=null;audio.onerror=null;audio.pause();audio.src=''}previewName=null;for(const buttons of previewButtons.values())for(const button of buttons)button.textContent='▶'};
+          const togglePreview=file=>{if(previewAudio&&previewName===file){if(previewAudio.paused){previewAudio.play().catch(()=>{});markPreview(file,true)}else{previewAudio.pause();markPreview(file,false)}return}stopPreview();previewName=file;window.ipc.postMessage('preview:'+browserState.id+':'+file)};
+          window.startPreview=(file,data,mime)=>{if(!browserState||browser.hidden||previewName!==file)return;previewAudio=new Audio('data:'+mime+';base64,'+data);previewAudio.volume=.75;previewAudio.onended=stopPreview;previewAudio.onerror=stopPreview;previewAudio.play().then(()=>markPreview(file,true)).catch(stopPreview)};
+          const renderBrowser=()=>{stopPreview();content.replaceChildren();previewButtons.clear();if(!browserState)return;const section=(heading,files)=>{if(!files.length)return;const h=document.createElement('h4');h.textContent=heading;content.appendChild(h);const grid=document.createElement('div');grid.className='sound-grid';for(const file of files){const tile=document.createElement('div');tile.className='sound-tile'+(file===browserState.selected?' selected':'');tile.title='Select '+file;tile.onclick=()=>{stopPreview();browser.hidden=true;window.ipc.postMessage('sound:'+browserState.id+':'+file)};tile.oncontextmenu=e=>{e.preventDefault();e.stopPropagation();menu.replaceChildren();const item=document.createElement('button');item.textContent=browserState.favorites.includes(file)?'Remove from favorites':'Add to favorites';item.onclick=event=>{event.stopPropagation();menu.hidden=true;window.ipc.postMessage('favorite:'+browserState.id+':'+file)};menu.appendChild(item);menu.style.left=Math.max(0,Math.min(e.clientX,innerWidth-240))+'px';menu.style.top=Math.max(0,Math.min(e.clientY,innerHeight-80))+'px';menu.hidden=false};const name=document.createElement('span');name.className='sound-name';name.textContent=file;tile.appendChild(name);const play=document.createElement('button');play.className='preview';play.textContent='▶';play.title='Preview '+file;play.onclick=e=>{e.stopPropagation();togglePreview(file)};tile.appendChild(play);const buttons=previewButtons.get(file)||[];buttons.push(play);previewButtons.set(file,buttons);grid.appendChild(tile)}content.appendChild(grid)};const matches=browserState.sounds.filter(file=>file.toLowerCase().includes(soundFilter.value.trim().toLowerCase()));section('Favorites',matches.filter(file=>browserState.favorites.includes(file)));section('All sounds',matches);if(!matches.length)content.textContent=browserState.sounds.length?'No matching sounds':'No .wav, .mp3, or .ogg files in /sounds';};
+          window.openSoundBrowser=(id,sounds,selected,favorites)=>{stopPreview();browserState={id,sounds,selected,favorites};soundFilter.value='';renderBrowser();browser.hidden=false};
+          window.setFavorites=favorites=>{if(browserState){browserState.favorites=favorites;renderBrowser()}};
+          soundFilter.oninput=renderBrowser;
+          document.getElementById('browser-close').onclick=()=>{stopPreview();browser.hidden=true};
+          document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!browser.hidden){e.stopPropagation();stopPreview();browser.hidden=true}},true);
+          const playingTones=new Set();
+          window.playTone=(data,mime)=>{const audio=new Audio('data:'+mime+';base64,'+data);audio.volume=.75;playingTones.add(audio);const clear=()=>{playingTones.delete(audio);audio.src=''};audio.onended=clear;audio.onerror=clear;audio.play().catch(clear)};
+          document.addEventListener('click',e=>{if(!menu.hidden&&!menu.contains(e.target))menu.hidden=true});
+          document.getElementById('add').onclick=()=>window.ipc.postMessage('add');document.getElementById('close-all').onclick=()=>window.ipc.postMessage('close-all:0');
+          window.ipc.postMessage('shell-ready');
+        </script></body></html>"##;
+        let logo_data=base64::engine::general_purpose::STANDARD.encode(include_bytes!("logo_64.png"));
+        let shell_html=shell_html.replace("__LOGO_DATA__",&logo_data).replace("__PIRATA_DATA__",include_str!("PirataOne-Regular.ttf.b64").trim());
+        let p = proxy.clone();
+        let shell = WebViewBuilder::new_with_web_context(&mut context).with_html(shell_html).with_autoplay(true).with_bounds(rect(0,0,100,100)).with_ipc_handler(move |m| {
+            let body=m.body();
+            let mut parts=body.splitn(3,':');
+            let command=parts.next().unwrap_or_default();
+            let id=parts.next().and_then(|v|v.parse::<usize>().ok());
+            let value=parts.next().unwrap_or_default();
+            let event=match (command,id) { ("shell-ready",_)=>Command::ShellReady,("window-drag",_)=>Command::WindowDrag,("window-minimize",_)=>Command::WindowMinimize,("window-maximize",_)=>Command::WindowMaximize,("window-close",_)=>Command::WindowClose,("shortcut-key",_)=>Command::ShortcutKey(value.parse::<u8>().unwrap_or(0)),("close-behavior",_)=>match value {"tray"=>Command::CloseBehavior(true),"exit"=>Command::CloseBehavior(false),_=>return},("window-resize",_)=>match value {"North"=>Command::WindowResize(ResizeDirection::North),"South"=>Command::WindowResize(ResizeDirection::South),"East"=>Command::WindowResize(ResizeDirection::East),"West"=>Command::WindowResize(ResizeDirection::West),"NorthEast"=>Command::WindowResize(ResizeDirection::NorthEast),"NorthWest"=>Command::WindowResize(ResizeDirection::NorthWest),"SouthEast"=>Command::WindowResize(ResizeDirection::SouthEast),"SouthWest"=>Command::WindowResize(ResizeDirection::SouthWest),_=>return},("add",_)=>Command::Add,("close-all",_)=>Command::CloseAll,("close-queued",_)=>match value.parse::<usize>(){Ok(index)=>Command::CloseQueued(index),Err(_)=>return},("save-loadout",_)=>Command::SaveLoadout(value.into()),("load-loadout",_)=>match value.parse(){Ok(id)=>Command::LoadLoadout(id,false),Err(_)=>return},("replace-loadout",_)=>match value.parse(){Ok(id)=>Command::LoadLoadout(id,true),Err(_)=>return},("delete-loadout",_)=>match value.parse(){Ok(id)=>Command::DeleteLoadout(id),Err(_)=>return},("select",Some(id))=>Command::Toggle(id),("travel",Some(id))=>Command::Travel(id),("close",Some(id))=>Command::Close(id),("reload",Some(id))=>Command::Reload(id),("menu",Some(id))=>Command::Menu(id),("color",Some(id))=>Command::Color(id,value.into()),("sound",Some(id))=>Command::Sound(id,value.into()),("preview",Some(id))=>Command::Preview(id,value.into()),("favorite",Some(_))=>Command::Favorite(value.into()),("sound-disabled",Some(id))=>Command::SoundDisabled(id,value=="1"),("pulse-disabled",Some(id))=>Command::PulseDisabled(id,value=="1"),("pulse-length",Some(id))=>Command::PulseLength(id,value.into()),("notification-mode",id)=>Command::NotificationMode(id.filter(|id|*id!=0),value.into()),("notification-cooldown",id)=>match value.parse::<u64>(){Ok(seconds)=>Command::NotificationCooldown(id.filter(|id|*id!=0),seconds),Err(_)=>if value=="default"{Command::NotificationCooldown(id.filter(|id|*id!=0),u64::MAX)}else{return}},("threshold",Some(id))=>Command::Threshold(id,value.into()),("m2",Some(id))=>Command::AutoTravel(id,value=="1"),("sidebar",Some(_))=>match value.parse::<u32>(){Ok(v)=>Command::SidebarWidth(v,false),Err(_)=>return},("sidebar-done",Some(_))=>match value.parse::<u32>(){Ok(v)=>Command::SidebarWidth(v,true),Err(_)=>return},("zoom",Some(id))=>if value=="default"{Command::SessionZoom(id,None)}else{match value.parse::<f64>(){Ok(v)=>Command::SessionZoom(id,Some(v)),Err(_)=>return}},("default-zoom",Some(_))=>match value.parse::<f64>(){Ok(v)=>Command::DefaultZoom(v),Err(_)=>return},("retention",Some(_))=>match value.parse::<u64>(){Ok(v)=>Command::Retention(v),Err(_)=>return},("session-setting",Some(_))=>match value.split_once('='){Some((key,flag))=>Command::SessionSetting(key.into(),flag=="1"),None=>return},_=>return };
+            let _=p.send_event(event);
+        }).build_as_child(&window)?;
+        let retention_hours=load_retention();
+        prune_snapshots(retention_hours);
+        let rates=if retention_hours==0 {None}else{load_latest_snapshot()};
+        let (keep_sessions,restart_live,only_live,teleport_anyway,sidebar_width,default_zoom,focused,creation_count,used_sounds,restore)=load_session_state();
+        let (notification_mode,notification_cooldown)=load_notification_settings();
+        let close_to_tray=load_close_to_tray();
+        let gate_open=load_gate();
+        let last_attempt=load_last_rate_fetch().or_else(||rates.as_ref().and_then(|snapshot|fs::metadata(snapshot_path(snapshot.hour)).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|time|time.as_secs())));
+        let next_rate_refresh=Instant::now()+Duration::from_secs(rate_wait_seconds(unix_now(),last_attempt));
+        let mut app = Self { window, shell, context, sessions: Vec::new(), pending_sessions:VecDeque::new(), session_starts:VecDeque::new(), loadouts:load_loadouts(), favorites: load_favorites(), used_sounds, expanded: None, next_id: 1, next_queue_id:1, creation_count, sidebar_width,default_zoom, proxy, rates, retention_hours, keep_sessions,restart_live,only_live,teleport_anyway,close_to_tray,gate_open,gate_step:0,gate_started:None,notification_mode,notification_cooldown, restoring:true, tray_hidden:false, next_rate_refresh, rate_fetching:false };
+        app.layout();
+        app.update_data_usage();
+        app.update_session_settings();
+        if keep_sessions {for (index,(url,title,live,saved)) in restore.into_iter().enumerate() {let url=if live&&!restart_live {paused_url(&url)}else{url};app.queue_session(url,Some(title),live,Some(saved),focused==Some(index));}app.pump_sessions();app.layout();}
+        app.restoring=false;
+        app.save_session_state();
+        Ok(app)
+    }
+
+    fn add(&mut self) {
+        if self.sessions.len()+self.pending_sessions.len()>=32{return}
+        self.creation_count+=1;
+        self.add_url(TRADE_URL,None,false,None);
+    }
+
+    fn queue_session(&mut self,url:String,title:Option<String>,retained_live:bool,saved:Option<serde_json::Value>,focus:bool) {
+        if !valid_session_url(&url)||self.sessions.len()+self.pending_sessions.len()>=32{return}
+        let queue_id=self.next_queue_id;self.next_queue_id+=1;self.pending_sessions.push_back(PendingSession{queue_id,url,title,retained_live,saved,focus});
+    }
+
+    fn next_session_start(&self)->Option<Instant> {
+        if self.tray_hidden||self.pending_sessions.is_empty(){return None}
+        let now=Instant::now();
+        let gap=self.session_starts.back().map(|last|*last+Duration::from_secs(10)).unwrap_or(now);
+        let window=if self.session_starts.len()>=4 {self.session_starts.front().map(|oldest|*oldest+Duration::from_secs(61)).unwrap_or(now)}else{now};
+        Some(gap.max(window))
+    }
+
+    fn pump_sessions(&mut self) {
+        if self.next_session_start().is_none_or(|due|due>Instant::now()){return}
+        let Some(pending)=self.pending_sessions.pop_front() else{return};
+        let previous_focus=self.expanded;
+        let id=self.next_id;
+        self.session_starts.push_back(Instant::now());
+        while self.session_starts.len()>4{self.session_starts.pop_front();}
+        self.add_url(&pending.url,pending.title,pending.retained_live,pending.saved);
+        if !pending.focus {self.expanded=previous_focus;self.layout();}
+        else if self.sessions.iter().any(|session|session.id==id){self.expanded=Some(id);self.layout();}
+        self.save_session_state();
+    }
+
+    fn add_url(&mut self,url:&str,title:Option<String>,retained_live:bool,saved:Option<serde_json::Value>) {
+        if !valid_session_url(url){return;}
+        let id = self.next_id; self.next_id += 1;
+        let p = self.proxy.clone();
+        let view = WebViewBuilder::new_with_web_context(&mut self.context)
+            .with_url(url)
+            .with_initialization_script(trade_script(id))
+            .with_bounds(rect(0,0,100,100))
+            .with_ipc_handler(move |m| {
+                let body = m.body(); let mut parts=body.splitn(3,':');
+                let command=parts.next().unwrap_or_default();
+                if parts.next().and_then(|v|v.parse::<usize>().ok()) != Some(id) { return; }
+                let event=match command { "trade-ready"=>Command::TradeReady(id), "toggle"=>Command::Toggle(id), "focus"=>Command::Focus(id), "modifier"=>Command::ControlHeld(parts.next()==Some("1")), "zoom-step"=>Command::ZoomStep(id,if parts.next()==Some("1"){1}else{-1}), "navigate"=>Command::Navigate(id,parts.next().unwrap_or_default().to_string()), "restore"=>Command::Restore, "close"=>Command::Close(id), "reload"=>Command::Reload(id), "title"=>Command::Title(id,parts.next().unwrap_or_default().to_string()), "icon"=>Command::Icon(id,parts.next().unwrap_or_default().to_string()), "url"=>Command::Url(id,parts.next().unwrap_or_default().to_string()), "league"=>Command::League(id,parts.next().unwrap_or_default().to_string()), "live"=>Command::Live(id,parts.next()==Some("1")), "lowest"=>Command::Lowest(id,parts.next().unwrap_or_default().to_string()), "ping"=>Command::Ping(id,parts.next().unwrap_or_default().to_string()), "ack"=>Command::Ack(id), _=>return };
+                let _=p.send_event(event);
+            }).build_as_child(&self.window);
+        match view { Ok(view)=>{
+            match view.webview().cast::<ICoreWebView2_8>() {
+                Ok(core)=>if let Err(e)=unsafe { core.SetIsMuted(true) } {eprintln!("Could not mute trade WebView: {e}")},
+                Err(e)=>eprintln!("WebView2 audio muting unavailable: {e}"),
+            }
+            let saved=saved.as_ref();
+            let index=self.creation_count.saturating_sub(1);
+            let color=saved.and_then(|v|v.get("color")).and_then(|v|v.as_str()).filter(|v|v.len()==7&&v.starts_with('#')&&v[1..].bytes().all(|b|b.is_ascii_hexdigit())).unwrap_or(default_color(index)).to_string();
+            let available=available_sounds();
+            let active=self.sessions.iter().map(|s|s.sound.clone()).collect();
+            let sound=saved.and_then(|v|v.get("sound")).and_then(|v|v.as_str()).filter(|v|available.iter().any(|name|name==*v)).map(str::to_string).unwrap_or_else(||default_sound(index,&available,&self.used_sounds,&active));
+            self.used_sounds.insert(sound.clone());
+            let icon=saved.and_then(|v|v.get("icon")).and_then(|v|v.as_str()).filter(|v|v.len()<=1500&&v.starts_with("https://")).map(str::to_string);
+            let sound_disabled=saved.and_then(|v|v.get("sound_disabled")).and_then(|v|v.as_bool()).unwrap_or(false);
+            let pulse_disabled=saved.and_then(|v|v.get("pulse_disabled")).and_then(|v|v.as_bool()).unwrap_or(false);
+            let notification_mode=saved.and_then(|v|v.get("notification_mode")).and_then(|v|v.as_str()).filter(|v|valid_notification_mode(v)).map(str::to_string);
+            let notification_cooldown=saved.and_then(|v|v.get("notification_cooldown")).and_then(|v|v.as_u64()).filter(|v|valid_notification_cooldown(*v));
+            let pulse_length=saved.and_then(|v|v.get("pulse_length")).and_then(|v|v.as_str()).and_then(parse_pulse_length).unwrap_or(None);
+            let threshold=saved.and_then(|v|v.get("threshold")).and_then(|v|v.as_str()).filter(|v|parse_threshold(v).is_some()).map(str::to_string);
+            let auto_travel=saved.and_then(|v|v.get("m2").or_else(||v.get(&*String::from_utf8_lossy(&[97,117,116,111,95,116,114,97,118,101,108])))).and_then(|v|v.as_bool()).unwrap_or(false);
+            let zoom_override=saved.and_then(|v|v.get("zoom")).and_then(|v|v.as_f64()).filter(|v|valid_zoom(*v));
+            if let Err(error)=view.zoom(zoom_override.unwrap_or(self.default_zoom)){eprintln!("Could not set trade view scale: {error}");}
+            self.sessions.push(Session{id,title:title.unwrap_or_else(||format!("Trade {id}")),url:url.into(),retained_live,icon,league:None,live:false,pinging:false,pulse_started:None,latest_price:None,lowest_price:None,lowest_by_currency:HashMap::new(),color,sound,sound_disabled,pulse_disabled,pulse_length,pulse_deadline:None,last_ping:None,last_notification:None,unread:0,notification_mode,notification_cooldown,threshold,auto_travel,last_auto_row:None,last_auto_at:None,travel_limit:None,zoom_override,visible_state:None,ready:false,travel_pending:false,view});self.expanded=Some(id);self.layout();self.send_session_rates(id);self.save_session_state();}, Err(e)=>eprintln!("Could not open trade session: {e}") }
+    }
+
+    fn layout(&mut self) {
+        self.layout_impl(true);
+    }
+
+    fn layout_impl(&mut self,refresh_sidebar:bool) {
+        if self.tray_hidden{return}
+        let size=self.window.inner_size(); let (w,h)=(size.width.max(1),size.height.max(1));
+        let _=self.shell.set_bounds(rect(0,0,w,h));
+        let _=self.shell.evaluate_script(&format!("setMaximized({})",self.window.is_maximized()));
+        let sidebar=(self.sidebar_width as i32).clamp(160,(w as i32-220).max(160)).min(w as i32/2);
+        let mode=if self.sessions.is_empty()&&self.pending_sessions.is_empty(){"empty"}else if self.expanded.is_some(){"focused"}else{"overview"};
+        let _=self.shell.evaluate_script(&format!("setSidebar({sidebar},'{}')",mode));
+        if refresh_sidebar {self.update_sidebar();}
+        let main_w=(w as i32-sidebar-30).max(1) as u32;
+        for s in &mut self.sessions {
+            let focused=self.expanded==Some(s.id);
+            if focused { let _=s.view.set_bounds(rect(10,TITLEBAR_HEIGHT+10,main_w,(h as i32-TITLEBAR_HEIGHT-20).max(1) as u32)); }
+            if s.visible_state!=Some(focused) {
+                let _=s.view.set_visible(focused);
+                if let Ok(core)=s.view.webview().cast::<ICoreWebView2_19>() {
+                    let level=if focused {COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL}else{COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW};
+                    if let Err(error)=unsafe{core.SetMemoryUsageTargetLevel(level)} {eprintln!("Could not set WebView2 memory target: {error}");}
+                }
+                let _=s.view.evaluate_script(&format!("window.postMessage({{prosperoExpanded:{focused}}},'*')"));
+                s.visible_state=Some(focused);
+            }
+        }
+    }
+
+    fn update_sidebar(&self) {
+        if self.tray_hidden{return}
+        let mut sessions:Vec<_>=self.sessions.iter().map(|s|serde_json::json!({"id":s.id,"title":s.title,"icon":s.icon,"live":s.live,"unread":s.unread,"pinging":s.pinging && !s.pulse_disabled,"pulse_elapsed":s.pulse_started.map(|start|start.elapsed().as_millis()%2800).unwrap_or(0),"color":s.color,"price":self.display_price(s,s.latest_price.as_deref()),"lowest":self.display_price(s,s.lowest_price.as_deref())})).collect();
+        for pending in &self.pending_sessions {sessions.push(serde_json::json!({"id":format!("queued-{}",pending.queue_id),"title":pending.title.as_deref().unwrap_or("New trade"),"icon":pending.saved.as_ref().and_then(|saved|saved.get("icon")).and_then(|icon|icon.as_str()),"queued":true,"queue_index":pending.queue_id,"live":pending.retained_live,"unread":0,"pinging":false,"color":"#454b55","price":null,"lowest":null}));}
+        let payload=serde_json::to_string(&sessions).unwrap_or_else(|_|"[]".into());
+        let active=self.expanded.map_or("null".into(),|id|id.to_string());
+        let _=self.shell.evaluate_script(&format!("setSessions({payload},{active})"));
+        let selected=self.expanded.and_then(|id|self.sessions.iter().find(|s|s.id==id));
+        let league=selected.and_then(|s|s.league.as_deref()).or_else(||self.rates.as_ref().map(|r|r.default_league.as_str()));
+        let rate=league.and_then(|name|self.rates.as_ref()?.by_league.get(name)?.get("divine").copied());
+        let label=rate.map(|v|format!("1d : {}c",number(v))).unwrap_or_else(||"1d : —c".into());
+        let tip=match (&self.rates,league){(Some(snapshot),Some(name))=>format!("{name} · exchange hour starting at Unix {}",snapshot.hour),_=>"Exchange rate unavailable".into()};
+        let _=self.shell.evaluate_script(&format!("setRate({},{})",serde_json::to_string(&label).unwrap(),serde_json::to_string(&tip).unwrap()));
+    }
+
+    fn update_data_usage(&self) {
+        let (count,bytes)=prune_snapshots(self.retention_hours);
+        let _=self.shell.evaluate_script(&format!("setDataUsage({},{count},{bytes})",self.retention_hours));
+    }
+
+    fn update_session_settings(&self) {
+        let _=self.shell.evaluate_script(&format!("setSessionSettings({},{},{},{})",self.keep_sessions,self.restart_live,self.only_live,self.teleport_anyway));
+        let _=self.shell.evaluate_script(&format!("setCloseBehavior({})",self.close_to_tray));
+        let _=self.shell.evaluate_script(&format!("setGate({})",self.gate_open));
+        let mode=serde_json::to_string(&self.notification_mode).unwrap_or_default();
+        let _=self.shell.evaluate_script(&format!("setNotificationSettings({mode},{})",self.notification_cooldown));
+    }
+
+    fn save_session_state(&self) {
+        if self.restoring {return;}
+        let retained:Vec<_>=if self.keep_sessions {self.sessions.iter().filter(|s|!self.only_live||s.live||s.retained_live).collect()}else{Vec::new()};
+        let focused=self.expanded.and_then(|id|retained.iter().position(|s|s.id==id)).or_else(||self.pending_sessions.iter().filter(|pending|!self.only_live||pending.retained_live).position(|pending|pending.focus).map(|index|retained.len()+index));
+        let mut entries:Vec<_>=retained.iter().map(|s|{
+            let live=s.live||s.retained_live;
+            let url=if live {live_url(&s.url)}else{s.url.clone()};
+            serde_json::json!({"url":url,"title":s.title,"live":live,"icon":s.icon,"color":s.color,"sound":s.sound,"sound_disabled":s.sound_disabled,"pulse_disabled":s.pulse_disabled,"pulse_length":pulse_length_code(s.pulse_length),"notification_mode":s.notification_mode,"notification_cooldown":s.notification_cooldown,"threshold":s.threshold,"m2":s.auto_travel,"zoom":s.zoom_override})
+        }).collect();
+        if self.keep_sessions {for pending in &self.pending_sessions {
+            if self.only_live&&!pending.retained_live {continue}
+            let mut entry=pending.saved.clone().unwrap_or_else(||serde_json::json!({}));
+            if let Some(object)=entry.as_object_mut(){object.insert("url".into(),serde_json::json!(if pending.retained_live{live_url(&pending.url)}else{pending.url.clone()}));object.insert("title".into(),serde_json::json!(pending.title));object.insert("live".into(),serde_json::json!(pending.retained_live));}
+            entries.push(entry);
+        }}
+        let state=serde_json::json!({"enabled":self.keep_sessions,"restart_live":self.restart_live,"only_live":self.only_live,"teleport_anyway":self.teleport_anyway,"close_to_tray":self.close_to_tray,"k1":self.gate_open,"notification_mode":self.notification_mode,"notification_cooldown":self.notification_cooldown,"sidebar_width":self.sidebar_width,"default_zoom":self.default_zoom,"focused":focused,"creation_count":self.creation_count,"used_sounds":self.used_sounds,"sessions":entries});
+        let path=sessions_path();
+        if let Some(parent)=path.parent(){let _=fs::create_dir_all(parent);}
+        if let Ok(bytes)=serde_json::to_vec(&state){if let Err(error)=fs::write(path,bytes){eprintln!("Could not save trade sessions: {error}");}}
+    }
+
+    fn saved_entry(session:&Session) -> serde_json::Value {
+        let live=session.live||session.retained_live;
+        serde_json::json!({"url":if live {live_url(&session.url)}else{session.url.clone()},"title":session.title,"live":live,"icon":session.icon,"color":session.color,"sound":session.sound,"sound_disabled":session.sound_disabled,"pulse_disabled":session.pulse_disabled,"pulse_length":pulse_length_code(session.pulse_length),"notification_mode":session.notification_mode,"notification_cooldown":session.notification_cooldown,"threshold":session.threshold,"m2":session.auto_travel,"zoom":session.zoom_override})
+    }
+
+    fn publish_loadouts(&self) {
+        let items:Vec<_>=self.loadouts.iter().map(|item|{let mut entry=item.clone();if let (Some(id),Some(object))=(loadout_id(item),entry.as_object_mut()){object.insert("id".into(),serde_json::Value::String(id.to_string()));}entry}).collect();
+        if let Ok(payload)=serde_json::to_string(&items){let _=self.shell.evaluate_script(&format!("setLoadouts({payload})"));}
+    }
+
+    fn save_loadouts(&self) {
+        let path=loadouts_path();if let Some(parent)=path.parent(){let _=fs::create_dir_all(parent);}
+        if let Ok(bytes)=serde_json::to_vec(&self.loadouts){if let Err(error)=fs::write(path,bytes){eprintln!("Could not save loadouts: {error}");}}
+    }
+
+    fn session_rates<'a>(&'a self, session:&Session) -> Option<&'a HashMap<String,f64>> {
+        let snapshot=self.rates.as_ref()?;
+        let league=session.league.as_deref().unwrap_or(&snapshot.default_league);
+        snapshot.by_league.get(league)
+    }
+
+    fn display_price(&self,session:&Session,price:Option<&str>) -> Option<String> {
+        let price=price?;
+        let Some((amount,currency,_))=parsed_price(price) else {return Some(price.into())};
+        let Some(rates)=self.session_rates(session) else {return Some(price.into())};
+        let (Some(rate),Some(divine))=(rates.get(&currency),rates.get("divine")) else {return Some(price.into())};
+        let chaos=amount*rate;
+        let conversion=if currency=="divine" {format!("{}c",number(chaos))}
+          else if currency=="chaos" {format!("{}d",number(chaos/divine))}
+          else {format!("{}c / {}d",number(chaos),number(chaos/divine))};
+        Some(format!("{price} ({conversion})"))
+    }
+
+    fn send_session_rates(&self,id:usize) {
+        let Some(session)=self.sessions.iter().find(|s|s.id==id) else {return};
+        let rates=self.session_rates(session).cloned().unwrap_or_default();
+        if let Ok(payload)=serde_json::to_string(&rates){let _=session.view.evaluate_script(&format!("window.postMessage({{prosperoRates:{payload}}},'*')"));}
+    }
+
+    fn send_travel(&mut self,id:usize) {
+        if let Some(session)=self.sessions.iter_mut().find(|s|s.id==id) {
+            if !session.ready || !session.travel_pending {return;}
+            let limit=serde_json::to_string(&session.travel_limit.as_ref().map(|(amount,currency)|serde_json::json!({"amount":amount,"currency":currency}))).unwrap_or_else(|_|"null".into());
+            let script=format!("window.postMessage({{prosperoTravel:true,prosperoConfirm:{},prosperoLimit:{limit}}},'*')",self.teleport_anyway);
+            if session.view.evaluate_script(&script).is_ok(){session.travel_pending=false;session.travel_limit=None;}
+        }
+    }
+
+    fn maybe_refresh_rates(&mut self) {
+        if self.tray_hidden || self.rate_fetching || Instant::now()<self.next_rate_refresh {return;}
+        self.rate_fetching=true;
+        self.next_rate_refresh=Instant::now()+Duration::from_secs(3600);
+        save_last_rate_fetch(unix_now());
+        let proxy=self.proxy.clone();
+        std::thread::spawn(move || {let _=proxy.send_event(Command::Rates(fetch_rates()));});
+    }
+
+    fn update_ping_title(session: &Session) {
+        let color=serde_json::to_string(&session.color).unwrap_or_else(|_|"\"#f05252\"".into());
+        let _=session.view.evaluate_script(&format!("window.postMessage({{prosperoPinging:{},prosperoColor:{color}}},'*')",session.pinging && !session.pulse_disabled));
+    }
+
+    fn send_audio(&self, name: &str, preview: bool) {
+        if !available_sounds().iter().any(|candidate|candidate==name) { return; }
+        let path=sounds_dir().join(name);
+        let Ok(metadata)=fs::metadata(&path) else {return};
+        if metadata.len()>8_000_000 {return;}
+        let Ok(bytes)=fs::read(path) else {return};
+        let mime=match name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase().as_str() {"mp3"=>"audio/mpeg","ogg"=>"audio/ogg",_=>"audio/wav"};
+        let encoded=base64::engine::general_purpose::STANDARD.encode(bytes);
+        let script=if preview {
+            let file=serde_json::to_string(name).unwrap_or_default();
+            format!("startPreview({file},'{encoded}','{mime}')")
+        } else {format!("playTone('{encoded}','{mime}')")};
+        let _=self.shell.evaluate_script(&script);
+    }
+
+    fn command(&mut self, command: Command) {
+        match command {
+            Command::WindowDrag=>{let _=self.window.drag_window();},
+            Command::WindowResize(direction)=>{let _=self.window.drag_resize_window(direction);},
+            Command::WindowMinimize=>self.window.set_minimized(true),
+            Command::WindowMaximize=>{self.window.set_maximized(!self.window.is_maximized());self.layout();},
+            Command::WindowClose=>{},
+            Command::CloseBehavior(to_tray)=>{self.close_to_tray=to_tray;self.update_session_settings();self.save_session_state();},
+            Command::ShortcutKey(key)=>self.accept_shortcut_key(key),
+            Command::TrayOpen=>self.open_from_tray(),
+            Command::TrayHide=>self.hide_to_tray(),
+            Command::TrayExit=>{},
+            Command::ShellReady=>{self.layout();self.update_data_usage();self.update_session_settings();self.publish_loadouts();},
+            Command::SaveLoadout(payload)=>{
+                let Ok(value)=serde_json::from_str::<serde_json::Value>(&payload) else{return};
+                let Some(name)=value.get("name").and_then(|v|v.as_str()).map(str::trim).filter(|s|!s.is_empty()&&s.len()<=80) else{return};
+                let category=value.get("category").and_then(|v|v.as_str()).unwrap_or("").trim();if category.len()>50{return}
+                let icon=value.get("icon").and_then(|v|v.as_str()).unwrap_or("⚔");if icon.len()>16{return}
+                let color=value.get("color").and_then(|v|v.as_str()).unwrap_or("#b99760");if color.len()!=7||!color.starts_with('#')||!color[1..].bytes().all(|b|b.is_ascii_hexdigit()){return}
+                let selected=value.get("session").and_then(|v|v.as_u64()).map(|v|v as usize);
+                let picked=value.get("sessions").and_then(|v|v.as_array()).map(|values|values.iter().filter_map(|v|v.as_u64()).map(|v|v as usize).collect::<BTreeSet<_>>());
+                let entries:Vec<_>=self.sessions.iter().filter(|s|selected.is_none_or(|id|s.id==id)&&picked.as_ref().is_none_or(|ids|ids.contains(&s.id))).take(32).map(Self::saved_entry).collect();
+                if entries.is_empty()||self.loadouts.len()>=100{return}
+                let id=SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_nanos() as u64).unwrap_or(0);
+                self.loadouts.push(serde_json::json!({"id":id.to_string(),"name":name,"category":category,"icon":icon,"color":color,"entries":entries}));
+                self.save_loadouts();self.publish_loadouts();
+            },
+            Command::LoadLoadout(id,replace)=>{
+                let Some(entries)=self.loadouts.iter().find(|item|loadout_id(item)==Some(id)).and_then(|item|item.get("entries")).and_then(|v|v.as_array()).cloned() else{return};
+                let valid:Vec<_>=entries.into_iter().take(32).filter_map(|entry|{let url=entry.get("url")?.as_str()?;if !valid_session_url(url){return None}let title=entry.get("title").and_then(|v|v.as_str()).unwrap_or("Trade").chars().take(100).collect();let live=entry.get("live").and_then(|v|v.as_bool()).unwrap_or(false);Some((url.to_string(),title,live,entry))}).collect();
+                if valid.is_empty(){return}
+                if replace{self.sessions.clear();self.pending_sessions.clear();self.expanded=None;self.layout();}
+                let previous_pending=self.pending_sessions.len();
+                for (index,(url,title,live,saved)) in valid.into_iter().take(32usize.saturating_sub(self.sessions.len()+self.pending_sessions.len())).enumerate(){let target=if live&&!self.restart_live{paused_url(&url)}else{url};self.queue_session(target,Some(title),live,Some(saved),index==0);}
+                let added=self.pending_sessions.len()-previous_pending;
+                self.pending_sessions.rotate_right(added);
+                self.pump_sessions();
+                self.layout();
+                self.save_session_state();
+            },
+            Command::DeleteLoadout(id)=>{let before=self.loadouts.len();self.loadouts.retain(|item|loadout_id(item)!=Some(id));if self.loadouts.len()!=before{self.save_loadouts();self.publish_loadouts();}},
+            Command::ControlHeld(held)=>{let _=self.shell.evaluate_script(&format!("setControlHeld({held})"));},
+            Command::SidebarWidth(width,commit)=>{if (160..=900).contains(&width){self.sidebar_width=width;self.layout_impl(false);if commit{self.save_session_state();}}},
+            Command::SessionZoom(id,value)=>{if value.is_none_or(valid_zoom){if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){let zoom=value.unwrap_or(self.default_zoom);if s.view.zoom(zoom).is_ok(){s.zoom_override=value;self.save_session_state();}}}},
+            Command::DefaultZoom(value)=>{if valid_zoom(value){self.default_zoom=value;for s in &self.sessions{if s.zoom_override.is_none(){let _=s.view.zoom(value);}}self.save_session_state();}},
+            Command::NotificationMode(id,value)=>{
+                if value!="default"&&!valid_notification_mode(&value){return}
+                if let Some(id)=id {if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.notification_mode=if value=="default"{None}else{Some(value)};s.pinging=false;s.pulse_deadline=None;Self::update_ping_title(s);self.update_sidebar();self.save_session_state();}}
+                else if value!="default" {self.notification_mode=value;if self.notification_mode=="sound" {for s in &mut self.sessions {if s.notification_mode.is_none(){s.pinging=false;s.pulse_deadline=None;Self::update_ping_title(s);}}self.update_sidebar();}self.update_session_settings();self.save_session_state();}
+            },
+            Command::NotificationCooldown(id,value)=>{
+                if value!=u64::MAX&&!valid_notification_cooldown(value){return}
+                if let Some(id)=id {if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.notification_cooldown=if value==u64::MAX{None}else{Some(value)};self.save_session_state();}}
+                else if value!=u64::MAX {self.notification_cooldown=value;self.update_session_settings();self.save_session_state();}
+            },
+            Command::ZoomStep(id,direction)=>{if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){let current=s.zoom_override.unwrap_or(self.default_zoom);let next=if direction>0{ZOOM_STEPS.iter().copied().find(|v|*v>current+0.001)}else{ZOOM_STEPS.iter().rev().copied().find(|v|*v<current-0.001)};if let Some(next)=next{if s.view.zoom(next).is_ok(){s.zoom_override=Some(next);self.save_session_state();}}}},
+            Command::TradeReady(id)=>{if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.ready=true;let focused=self.expanded==Some(id);let _=s.view.evaluate_script(&format!("window.postMessage({{prosperoExpanded:{focused}}},'*')"));Self::update_ping_title(s);self.send_session_rates(id);self.send_travel(id);}},
+            Command::Add=>self.add(),
+            Command::Toggle(id)=>{if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.pinging=false;s.pulse_deadline=None;s.unread=0;Self::update_ping_title(s);self.expanded=if self.expanded==Some(id){None}else{Some(id)};self.layout();self.save_session_state();}},
+            Command::Focus(id)=>{if self.expanded!=Some(id) && self.sessions.iter().any(|s|s.id==id){self.expanded=Some(id);if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.unread=0;s.pinging=false;s.pulse_deadline=None;Self::update_ping_title(s);}self.layout();self.save_session_state();}},
+            Command::Travel(id)=>{if !self.sessions.iter().any(|s|s.id==id){return;}self.expanded=Some(id);if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.pinging=false;s.pulse_deadline=None;s.unread=0;s.travel_limit=None;s.travel_pending=true;Self::update_ping_title(s);}self.layout();self.save_session_state();self.send_travel(id);},
+            Command::Navigate(id,input)=>{if let Some(target)=normalize_address(&input){if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){match s.view.load_url(&target){Ok(())=>{s.url=target.clone();s.ready=false;s.travel_pending=false;s.live=false;s.retained_live=false;s.pinging=false;s.pulse_deadline=None;if !valid_trade_url(&target){s.title=reqwest::Url::parse(&target).ok().and_then(|url|url.host_str().map(str::to_string)).unwrap_or_else(||"Web page".into());s.icon=None;}self.update_sidebar();self.save_session_state();},Err(error)=>eprintln!("Could not navigate WebView: {error}")}}}},
+            Command::Restore=>{if self.expanded.take().is_some(){self.layout();self.save_session_state();}},
+            Command::Close(id)=>{self.sessions.retain(|s|s.id!=id);if self.expanded==Some(id){self.expanded=None;}self.layout();self.save_session_state();},
+            Command::CloseQueued(id)=>{if let Some(index)=self.pending_sessions.iter().position(|pending|pending.queue_id==id){self.pending_sessions.remove(index);self.layout();self.save_session_state();}},
+            Command::CloseAll=>{self.pending_sessions.clear();self.sessions.clear();self.expanded=None;self.layout();self.save_session_state();},
+            Command::Reload(id)=>{if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.ready=false;s.travel_pending=false;let _=s.view.reload();}},
+            Command::Title(id,title)=>{if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){let title=title.trim();if !title.is_empty() && title.len()<=100 && s.title!=title {s.title=title.to_string();self.update_sidebar();self.save_session_state();}}},
+            Command::Icon(id,icon)=>{if icon.len()<=1500 && icon.starts_with("https://") {if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){if s.icon.as_deref()!=Some(&icon){s.icon=Some(icon);self.update_sidebar();self.save_session_state();}}}},
+            Command::Url(id,url)=>{if valid_session_url(&url){if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){if s.url!=url {s.url=url;s.retained_live=false;s.latest_price=None;s.lowest_price=None;s.lowest_by_currency.clear();self.update_sidebar();self.save_session_state();}}}},
+            Command::League(id,league)=>{if league.len()<=80 {if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.league=if league.is_empty(){None}else{Some(league)};self.update_sidebar();self.send_session_rates(id);}}},
+            Command::Live(id,live)=>{if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){if s.live!=live {s.live=live;if live {s.retained_live=true;s.last_auto_row=None;s.last_auto_at=None;}else{s.pinging=false;s.pulse_deadline=None;Self::update_ping_title(s);}s.latest_price=None;s.lowest_price=None;s.lowest_by_currency.clear();self.update_sidebar();self.save_session_state();}}},
+            Command::Lowest(id,price)=>{if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){if !s.live {let value=parsed_price(&price).map(|(_,_,label)|label);if s.lowest_price!=value{s.lowest_price=value;self.update_sidebar();}}}},
+            Command::Ping(id,payload)=>{
+                if self.tray_hidden{return}
+                let data=serde_json::from_str::<serde_json::Value>(&payload).ok();
+                let price=data.as_ref().and_then(|v|v.get("price")).and_then(|v|v.as_str()).unwrap_or(&payload);
+                let row_id=data.as_ref().and_then(|v|v.get("rowId")).and_then(|v|v.as_str()).unwrap_or("");
+                let mut candidate=None;
+                let mut sound=None;
+                let now=Instant::now();
+                if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){
+                    if !s.live {return;}
+                    let fresh=!s.last_ping.is_some_and(|last|now.duration_since(last)<Duration::from_millis(700));
+                    if fresh{s.last_ping=Some(now);s.unread=s.unread.saturating_add(1);}
+                    let cooldown=s.notification_cooldown.unwrap_or(self.notification_cooldown);
+                    let notify=fresh&&!s.last_notification.is_some_and(|last|now.duration_since(last)<Duration::from_secs(cooldown));
+                    let mode=s.notification_mode.as_deref().unwrap_or(&self.notification_mode);
+                    if notify {s.last_notification=Some(now);if mode!="flash"&&!s.sound_disabled {sound=Some(s.sound.clone());}}
+                    if let Some((amount,currency,label))=parsed_price(price){
+                        s.latest_price=Some(label.clone());
+                        let entry=s.lowest_by_currency.entry(currency.clone()).or_insert((amount,label.clone()));
+                        if amount<entry.0 {*entry=(amount,label);}
+                        s.lowest_price=Some(entry.1.clone());
+                        if self.gate_open && s.auto_travel && !row_id.is_empty() && s.last_auto_row.as_deref()!=Some(row_id)
+                            && !s.last_auto_at.is_some_and(|last|now.duration_since(last)<Duration::from_secs(3)) {
+                            if let Some(threshold)=&s.threshold {candidate=Some((amount,currency,row_id.to_string(),threshold.clone()));}
+                        }
+                    }else{s.latest_price=None;s.lowest_price=None;}
+                    if notify&&mode!="sound"&&!s.pulse_disabled {s.pinging=true;s.pulse_started=Some(now);s.pulse_deadline=s.pulse_length.map(|length|now+length);}
+                    Self::update_ping_title(s);
+                }
+                self.update_sidebar();
+                if let Some(sound)=sound {self.send_audio(&sound,false);}
+                if let Some((amount,currency,row_id,threshold))=candidate {
+                    if let Some((limit,limit_currency))=parse_threshold(&threshold) {
+                        let matches=self.sessions.iter().find(|s|s.id==id).is_some_and(|s|meets_threshold(amount,&currency,limit,limit_currency,self.session_rates(s)));
+                        if matches {if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.last_auto_row=Some(row_id);s.last_auto_at=Some(now);s.travel_limit=Some((limit,limit_currency.into()));s.travel_pending=true;}
+                            self.expanded=Some(id);self.layout();self.save_session_state();self.send_travel(id);}
+                    }
+                }
+            },
+            Command::Ack(id)=>{if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){if s.pinging||s.unread>0 {s.pinging=false;s.pulse_deadline=None;s.unread=0;Self::update_ping_title(s);self.update_sidebar();}}},
+            Command::Menu(id)=>{if let Some(s)=self.sessions.iter().find(|s|s.id==id){let sounds=serde_json::to_string(&available_sounds()).unwrap_or_else(|_|"[]".into());let favorites=serde_json::to_string(&self.favorites).unwrap_or_else(|_|"[]".into());let color=serde_json::to_string(&s.color).unwrap_or_default();let sound=serde_json::to_string(&s.sound).unwrap_or_default();let length=serde_json::to_string(pulse_length_code(s.pulse_length)).unwrap_or_default();let threshold=serde_json::to_string(&s.threshold).unwrap_or_else(|_|"null".into());let zoom=serde_json::to_string(&s.zoom_override).unwrap_or_else(|_|"null".into());let notify_mode=serde_json::to_string(&s.notification_mode).unwrap_or_else(|_|"null".into());let notify_cooldown=serde_json::to_string(&s.notification_cooldown).unwrap_or_else(|_|"null".into());let global_mode=serde_json::to_string(&self.notification_mode).unwrap_or_default();let _=self.shell.evaluate_script(&format!("showSessionMenu({id},{sounds},{color},{sound},{},{},{length},{favorites},{threshold},{},{zoom},{},{notify_mode},{notify_cooldown},{global_mode},{})",s.sound_disabled,s.pulse_disabled,s.auto_travel,self.default_zoom,self.notification_cooldown));}},
+            Command::Color(id,color)=>{if color.len()==7 && color.starts_with('#') && color[1..].bytes().all(|c|c.is_ascii_hexdigit()){if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.color=color;Self::update_ping_title(s);self.update_sidebar();self.save_session_state();}}},
+            Command::Sound(id,sound)=>{if available_sounds().contains(&sound){if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.sound=sound.clone();self.used_sounds.insert(sound);self.save_session_state();}}},
+            Command::Preview(id,sound)=>{if self.sessions.iter().any(|s|s.id==id){self.send_audio(&sound,true);}},
+            Command::Favorite(sound)=>{if available_sounds().contains(&sound){if !self.favorites.remove(&sound){self.favorites.insert(sound);}if let Ok(bytes)=serde_json::to_vec(&self.favorites){let _=fs::write(favorites_path(),bytes);}let favorites=serde_json::to_string(&self.favorites).unwrap_or_else(|_|"[]".into());let _=self.shell.evaluate_script(&format!("setFavorites({favorites})"));}},
+            Command::SoundDisabled(id,disabled)=>{if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.sound_disabled=disabled;self.save_session_state();}},
+            Command::PulseDisabled(id,disabled)=>{if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.pulse_disabled=disabled;Self::update_ping_title(s);self.update_sidebar();self.save_session_state();}},
+            Command::PulseLength(id,value)=>{if let Some(length)=parse_pulse_length(&value){if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.pulse_length=length;s.pulse_deadline=if s.pinging {length.map(|duration|Instant::now()+duration)}else{None};self.save_session_state();}}},
+            Command::Threshold(id,value)=>{if value.is_empty()||parse_threshold(&value).is_some(){if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.threshold=if value.is_empty(){None}else{Some(value)};if s.threshold.is_none(){s.auto_travel=false;}self.save_session_state();}}},
+            Command::AutoTravel(id,enabled)=>{if self.gate_open {if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.auto_travel=enabled&&s.threshold.is_some();self.save_session_state();}}},
+            Command::Retention(hours)=>{if matches!(hours,0|1|24|168|720){self.retention_hours=hours;if let Err(error)=fs::create_dir_all(exchange_dir()).and_then(|_|fs::write(retention_path(),hours.to_string())){eprintln!("Could not save exchange retention: {error}");}if hours>0 {if let Some(snapshot)=&self.rates {save_snapshot(snapshot);}}self.update_data_usage();}},
+            Command::SessionSetting(key,enabled)=>{match key.as_str(){"enabled"=>self.keep_sessions=enabled,"restart_live"=>self.restart_live=enabled,"only_live"=>self.only_live=enabled,"teleport_anyway"=>self.teleport_anyway=enabled,_=>return}self.update_session_settings();self.save_session_state();},
+            Command::Rates(result)=>{self.rate_fetching=false;match result {Ok(snapshot)=>{if self.retention_hours>0 {save_snapshot(&snapshot);}self.rates=Some(snapshot);if !self.tray_hidden {self.update_data_usage();self.update_sidebar();for session in &self.sessions {self.send_session_rates(session.id);}}},Err(error)=>{eprintln!("Exchange rate refresh failed: {error}");}}},
+        }
+    }
+
+    fn expire_pulses(&mut self) {
+        let now=Instant::now();
+        let mut changed=false;
+        for session in &mut self.sessions {
+            if session.pulse_deadline.is_some_and(|deadline|deadline<=now) {
+                session.pulse_deadline=None;
+                session.pinging=false;
+                Self::update_ping_title(session);
+                changed=true;
+            }
+        }
+        if changed {self.update_sidebar();}
+    }
+
+    fn next_flow(&self) -> ControlFlow {
+        if self.tray_hidden{return ControlFlow::Wait}
+        let deadline=self.sessions.iter().filter_map(|session|session.pulse_deadline).chain(std::iter::once(self.next_rate_refresh)).chain(self.next_session_start()).min().unwrap();
+        ControlFlow::WaitUntil(deadline)
+    }
+}
+
+const TRAY_MESSAGE:u32=WM_APP+17;
+const TRAY_ID:u32=1;
+struct TrayGuard {hwnd:HWND, icon:HICON, _proxy:Box<EventLoopProxy<Command>>}
+impl Drop for TrayGuard {
+    fn drop(&mut self){unsafe{
+        let mut data=NOTIFYICONDATAW::default();data.cbSize=std::mem::size_of::<NOTIFYICONDATAW>() as u32;data.hWnd=self.hwnd;data.uID=TRAY_ID;
+        let _=Shell_NotifyIconW(NIM_DELETE,&data);let _=RemoveWindowSubclass(self.hwnd,Some(tray_proc),TRAY_ID as usize);let _=DestroyIcon(self.icon);
+    }}
+}
+
+unsafe extern "system" fn tray_proc(hwnd:HWND,message:u32,wparam:WPARAM,lparam:LPARAM,_subclass:usize,reference:usize)->LRESULT {
+    if message==TRAY_MESSAGE {
+        let proxy=&*(reference as *const EventLoopProxy<Command>);
+        match lparam.0 as u32 {
+            WM_LBUTTONUP|WM_LBUTTONDBLCLK=>{let _=proxy.send_event(Command::TrayOpen);},
+            WM_RBUTTONUP=>{
+                if let Ok(menu)=CreatePopupMenu(){
+                    let _=AppendMenuW(menu,MF_STRING,1,w!("Open Prospero"));
+                    let _=AppendMenuW(menu,MF_STRING,2,w!("Hide to tray"));
+                    let _=AppendMenuW(menu,MF_SEPARATOR,0,PCWSTR::null());
+                    let _=AppendMenuW(menu,MF_STRING,3,w!("Exit Prospero"));
+                    let mut point=POINT::default();
+                    if GetCursorPos(&mut point).is_ok(){let _=SetForegroundWindow(hwnd);
+                        let selected=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,point.x,point.y,None,hwnd,None).0;
+                        let command=match selected{1=>Some(Command::TrayOpen),2=>Some(Command::TrayHide),3=>Some(Command::TrayExit),_=>None};
+                        if let Some(command)=command{let _=proxy.send_event(command);}
+                    }
+                    let _=DestroyMenu(menu);
+                }
+            },
+            _=>{}
+        }
+        return LRESULT(0);
+    }
+    DefSubclassProc(hwnd,message,wparam,lparam)
+}
+
+fn create_tray(window:&Window,proxy:EventLoopProxy<Command>)->Result<TrayGuard,String>{unsafe{
+    let hwnd=HWND(window.hwnd() as *mut _);
+    let icon=CreateIconFromResourceEx(include_bytes!("logo_32.png"),true,0x00030000,32,32,LR_DEFAULTCOLOR).map_err(|e|e.to_string())?;
+    let proxy=Box::new(proxy);
+    if !SetWindowSubclass(hwnd,Some(tray_proc),TRAY_ID as usize,&*proxy as *const _ as usize).as_bool(){let _=DestroyIcon(icon);return Err("Could not attach tray events".into())}
+    let mut data=NOTIFYICONDATAW::default();data.cbSize=std::mem::size_of::<NOTIFYICONDATAW>() as u32;data.hWnd=hwnd;data.uID=TRAY_ID;
+    data.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;data.uCallbackMessage=TRAY_MESSAGE;
+    data.hIcon=icon;
+    for (dest,source) in data.szTip.iter_mut().zip("Prospero - searches paused in tray".encode_utf16()){*dest=source;}
+    if !Shell_NotifyIconW(NIM_ADD,&data).as_bool(){let _=RemoveWindowSubclass(hwnd,Some(tray_proc),TRAY_ID as usize);let _=DestroyIcon(icon);return Err("Could not add system tray icon".into())}
+    Ok(TrayGuard{hwnd,icon,_proxy:proxy})
+}}
+
+fn main() {
+    std::panic::set_hook(Box::new(|info|{
+        let message=format!("Prospero could not start:\n\n{info}");
+        if let Some(base)=env::var_os("LOCALAPPDATA"){
+            let folder=PathBuf::from(base).join("Prospero");let _=fs::create_dir_all(&folder);let _=fs::write(folder.join("startup-error.txt"),&message);
+        }
+        let body:Vec<u16>=message.encode_utf16().chain(Some(0)).collect();
+        let title:Vec<u16>="Prospero startup error".encode_utf16().chain(Some(0)).collect();
+        unsafe{windows::Win32::UI::WindowsAndMessaging::MessageBoxW(None,PCWSTR(body.as_ptr()),PCWSTR(title.as_ptr()),windows::Win32::UI::WindowsAndMessaging::MB_OK|windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR);}
+    }));
+    if installer::handle_launch(){return}
+    ensure_updater();
+    prepare_portable_storage();
+    let update_signal=data_dir().join(format!(".update-exit-{}",std::process::id()));
+    let _=fs::remove_file(&update_signal);
+    if let Ok(exe)=env::current_exe(){
+        let updater=exe.with_file_name("updater.exe");
+        if updater.is_file() && exe.with_file_name("updater.json").is_file(){
+            let _=std::process::Command::new(updater).arg("--pid").arg(std::process::id().to_string()).arg("--exe").arg(&exe).arg("--version").arg(env!("CARGO_PKG_VERSION")).arg("--signal").arg(&update_signal).spawn();
+        }
+    }
+    if let Err(error)=unsafe{SetCurrentProcessExplicitAppUserModelID(w!("Prospero.TradeCompanion"))}{eprintln!("Could not set Prospero app identity: {error}");}
+    let event_loop=EventLoopBuilder::<Command>::with_user_event().build();
+    let update_proxy=event_loop.create_proxy();
+    std::thread::spawn(move ||loop {std::thread::sleep(Duration::from_millis(500));if update_signal.exists(){let _=fs::remove_file(&update_signal);let _=update_proxy.send_event(Command::TrayExit);break;}});
+    let window_icon=Icon::from_rgba(include_bytes!("logo_64.rgba").to_vec(),64,64).expect("window icon");
+    let window=WindowBuilder::new().with_title("Prospero").with_decorations(false).with_window_icon(Some(window_icon)).with_inner_size(LogicalSize::new(1280.0,800.0)).with_min_inner_size(LogicalSize::new(400.0,300.0)).build(&event_loop).expect("window");
+    let mut app=App::new(window,event_loop.create_proxy()).expect("WebView2 runtime");
+    let mut tray=create_tray(&app.window,event_loop.create_proxy()).map_err(|error|eprintln!("System tray unavailable: {error}")).ok();
+    app.maybe_refresh_rates();
+    event_loop.run(move |event,_,flow| { match event {
+        Event::UserEvent(Command::TrayExit)=>{tray.take();*flow=ControlFlow::Exit;return;},
+        Event::UserEvent(Command::WindowClose)=>{if app.close_to_tray&&tray.is_some(){app.hide_to_tray();}else{tray.take();*flow=ControlFlow::Exit;return;}},
+        Event::UserEvent(command)=>app.command(command),
+        Event::WindowEvent{window_id,event:WindowEvent::Resized(_),..} if window_id==app.window.id()=>app.layout(),
+        Event::WindowEvent{window_id,event:WindowEvent::KeyboardInput { event: key, .. },..} if window_id==app.window.id() && key.state==ElementState::Pressed && key.physical_key==KeyCode::Escape=>app.command(Command::Restore),
+        Event::WindowEvent{window_id,event:WindowEvent::CloseRequested,..} if window_id==app.window.id()=>{if app.close_to_tray&&tray.is_some(){app.hide_to_tray();}else{tray.take();*flow=ControlFlow::Exit;return;}},
+        _=>{}
+    }app.expire_pulses();app.pump_sessions();app.maybe_refresh_rates();*flow=app.next_flow();});
+}

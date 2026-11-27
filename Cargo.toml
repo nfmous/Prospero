@@ -1,0 +1,25 @@
+[package]
+name = "prospero"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tao = "=0.37.2"
+wry = "=0.57.2"
+serde_json = "=1.0.154"
+base64 = "=0.22.1"
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }
+webview2-com = "=0.39.1"
+reqwest = { version = "=0.12.28", default-features = false, features = ["blocking", "rustls-tls", "json"] }
+
+[build-dependencies]
+embed-resource = "=3.0.12"
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[[bin]]
+name = "updater"
+path = "src/updater.rs"
+
