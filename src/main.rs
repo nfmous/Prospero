@@ -507,8 +507,9 @@ fn trade_script(id: usize) -> String {
         updateTitle();
         let lastIcon='';
         const resultSelector = '.resultset .row, .resultset .result, .results .row, .results .result';
+        const itemImage=row=>row?.querySelector('.item-icon img[src], img.item-icon[src], .icon img[src], img.icon[src]')||[...(row?.querySelectorAll('img[src]')||[])].find(image=>!image.closest('.currency-image,[data-field="price"]'));
         const updateIcon=()=>{{
-          const image=document.querySelector('.resultset .row img[src], .resultset .result img[src], .results .row img[src], .results .result img[src]');
+          const image=itemImage(document.querySelector(resultSelector));
           const source=image?.currentSrc || image?.src || '';
           if(source.startsWith('https://') && source!==lastIcon) {{lastIcon=source;window.ipc.postMessage('icon:{id}:'+source);}}
         }};
@@ -531,7 +532,7 @@ fn trade_script(id: usize) -> String {
             if(!rate||!Number.isFinite(amount)||amount<=0){{old?.remove();continue}}
             const chaos=amount*rate;
             const label=currency==='divine'?`(${{amountText(chaos)}}c)`:currency==='chaos'?`(${{amountText(chaos/divine)}}d)`:`(${{amountText(chaos)}}c / ${{amountText(chaos/divine)}}d)`;
-            if(old)old.textContent=label;else{{const span=document.createElement('span');span.className='prospero-conversion';span.textContent=label;node.appendChild(span)}}
+            if(old){{if(old.textContent!==label)old.textContent=label}}else{{const span=document.createElement('span');span.className='prospero-conversion';span.textContent=label;node.appendChild(span)}}
           }}
         }};
         let travelBusy=false;
@@ -618,8 +619,8 @@ fn trade_script(id: usize) -> String {
               }}
               if(newest) setTimeout(()=>{{
                 if(!lastLive)return;
-                const itemImage=newest.querySelector('img[src]');
-                const itemSource=itemImage?.currentSrc||itemImage?.src||'';
+                const imageForItem=itemImage(newest);
+                const itemSource=imageForItem?.currentSrc||imageForItem?.src||'';
                 if(itemSource.startsWith('https://')&&itemSource!==lastIcon){{lastIcon=itemSource;window.ipc.postMessage('icon:{id}:'+itemSource)}}
                 const priceNode=newest.querySelector('[data-field="price"], .price, .price-container, [class*="price"]');
                 const image=priceNode?.querySelector('.currency-image img');
@@ -647,8 +648,14 @@ fn trade_script(id: usize) -> String {
         }};
         const scanLowest=()=>{{if(lastLive||!focused)return;const value=regularLowest();if(value!==lastLowest){{lastLowest=value;window.ipc.postMessage('lowest:{id}:'+value)}}}};
         const scheduleLowest=()=>{{clearTimeout(lowestTimer);if(focused&&!lastLive)lowestTimer=setTimeout(scanLowest,180)}};
-        const lowestObserver=new MutationObserver(records=>{{if(records.some(record=>{{const target=record.target.nodeType===1?record.target:record.target.parentElement;return target?.closest?.('.resultset')||[...record.addedNodes].some(node=>node.nodeType===1&&(node.matches?.('.resultset')||node.querySelector?.('.resultset')))}}))scheduleLowest()}});
-        const watchLowest=()=>{{lowestObserver.disconnect();if(focused&&!lastLive){{lowestObserver.observe(document.body,{{childList:true,subtree:true}});scheduleLowest()}}}};
+        let resultRefreshTimer=null;
+        const resultRefreshObserver=new MutationObserver(records=>{{
+          if(!records.some(record=>{{const target=record.target.nodeType===1?record.target:record.target.parentElement;return target?.closest?.('.resultset,.results')||[...record.addedNodes].some(node=>node.nodeType===1&&(node.matches?.('.resultset,.results')||node.querySelector?.('.resultset,.results')))}}))return;
+          clearTimeout(resultRefreshTimer);
+          resultRefreshTimer=setTimeout(()=>{{updateIcon();if(focused)renderConversions();scheduleLowest()}},120);
+        }});
+        resultRefreshObserver.observe(document.body,{{childList:true,subtree:true,attributes:true,attributeFilter:['src']}});
+        const watchLowest=()=>{{if(focused&&!lastLive)scheduleLowest()}};
         const updateLive = () => {{
           const url=location.origin+location.pathname+location.search+location.hash;
           if(url!==lastUrl){{lastUrl=url;lastLowest=null;unavailableListings.clear();window.ipc.postMessage('url:{id}:'+url);scheduleLowest();}}

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.4 — 2026-11-28
+
+- Refresh trade session icons and currency conversions when search results load or change after the session opens.
+- Pick the trade item's image instead of a price currency image for the session tile.
+
 ## 0.2.3 — 2026-11-27
 
 - Restart Prospero automatically after the downloaded executable has been installed and its SHA-256 checksum matches the verified download. When GitHub provides an asset digest, verify that before installation too.
