@@ -17,6 +17,7 @@ In our five-live-search test, Prospero used **about 65% less CPU** and **roughly
 - **Live-search alerts you can tune.** Choose sound and flash behavior, cooldown, pulse length, pulse color, and a sound per session. Browse the included sounds, preview them, and mark favorites.
 - **Prices in context.** See the latest and lowest listing prices in the sidebar. Where exchange rates are available, Prospero adds currency conversions and displays the current divine rate. Exchange snapshots can be retained for a chosen period or kept off disk.
 - **Fast hideout travel.** Ctrl-click a trade session to try traveling to the cheapest suitable hideout listing. Set a maximum price in chaos or divine and choose whether Prospero should proceed when a hideout is in demand. An optional threshold-based automatic action is hidden until its in-app key sequence is unlocked.
+- **Shopping lists (development builds).** Import a PoB or PoB2 export code, XML file, or `pobb.in` link to create approximate trade searches for the active item set. Mark items acquired, edit links, or add a trade link manually. Shopping lists are saved locally by game. The tab remains visible but disabled in release builds while this feature is unfinished.
 - **Reusable loadouts.** Save all, selected, or checked searches as a named loadout. Give loadouts categories, icons, and colors; open one alongside current sessions or replace them.
 - **Flexible session behavior.** Restore sessions on launch, optionally restart live searches, keep only live searches, and set a global or per-session trade view scale.
 - **Tray support.** Closing sends Prospero to the tray by default. Change **Options → Closing behavior** to **Close program** if you prefer. Hidden trade views are suspended while Prospero is in the tray.
@@ -69,6 +70,7 @@ The workflow for changes is **build and test locally → review the diff → req
 | Path | Purpose |
 | --- | --- |
 | `src/main.rs` | Trade workspace, sessions, settings, notifications, and app lifecycle |
+| `src/shopping.rs` | PoB item import and approximate trade search generation |
 | `src/installer.rs` | Installer interface, folder choice, and shortcuts |
 | `src/updater.rs` | Release check, update prompt, progress window, and executable replacement |
 | `sounds/` | Sounds embedded into the application and extracted for users |
