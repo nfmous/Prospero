@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 — 2026-11-27
+
+- Fixed the updater splash failing when Prospero is installed under Program Files. Its WebView2 data now lives in the current user's local app data folder instead of beside `updater.exe`.
+
 ## 0.2.0 — 2026-11-27
 
 - Added a shared fetch budget and scheduler for all trade searches. Prospero spaces trade fetches and keeps its own traffic below 20 requests per rolling minute, with a five-minute safety margin.

@@ -2,7 +2,7 @@
 
 use std::{env, fs, io::{Read,Write}, path::{Path, PathBuf}, thread, time::Duration};
 use tao::{dpi::{LogicalSize,PhysicalPosition,PhysicalSize}, event::{Event,WindowEvent}, event_loop::{ControlFlow,EventLoopBuilder,EventLoopProxy}, window::WindowBuilder};
-use wry::{Rect,WebViewBuilder};
+use wry::{Rect,WebContext,WebViewBuilder};
 use base64::Engine;
 use windows::{core::PCWSTR, Win32::{Foundation::CloseHandle, System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE}, UI::{Shell::ShellExecuteW,WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_YESNO, IDYES,SW_SHOWNORMAL}}}};
 
@@ -85,6 +85,9 @@ fn install(pid:u32,exe:PathBuf,signal:PathBuf,url:String,expected_size:u64,clien
 fn show_update(pid:u32,exe:PathBuf,signal:PathBuf,url:String,expected_size:u64,client:reqwest::blocking::Client) -> Result<(),String> {
     let event_loop=EventLoopBuilder::<UpdateEvent>::with_user_event().build();
     let window=WindowBuilder::new().with_title("Prospero updater").with_inner_size(LogicalSize::new(420.0,390.0)).with_resizable(false).build(&event_loop).map_err(|e|e.to_string())?;
+    let profile=env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(env::temp_dir).join("Prospero").join("UpdaterWebView2");
+    fs::create_dir_all(&profile).map_err(|e|format!("Create updater browser data folder {}: {e}",profile.display()))?;
+    let mut context=WebContext::new(Some(profile));
     let logo=base64::engine::general_purpose::STANDARD.encode(include_bytes!("logo_128.png"));
     let html=format!(r#"<!doctype html><html><head><meta charset="utf-8"><style>
       *{{box-sizing:border-box}}body{{margin:0;background:#10151d;color:#f6f0e5;font-family:Segoe UI,Arial,sans-serif;text-align:center;overflow:hidden}}
@@ -98,11 +101,11 @@ fn show_update(pid:u32,exe:PathBuf,signal:PathBuf,url:String,expected_size:u64,c
       function progress(p,s){{document.getElementById('bar').style.width=p+'%';document.getElementById('percent').textContent=p+'%';document.getElementById('status').textContent=s;}}
       </script></body></html>"#);
     let size=window.inner_size();
-    let webview=WebViewBuilder::new().with_html(&html).with_bounds(Rect{position:PhysicalPosition::new(0,0).into(),size:PhysicalSize::new(size.width,size.height).into()}).build(&window).map_err(|e|e.to_string())?;
+    let webview=WebViewBuilder::new_with_web_context(&mut context).with_html(&html).with_bounds(Rect{position:PhysicalPosition::new(0,0).into(),size:PhysicalSize::new(size.width,size.height).into()}).build(&window).map_err(|e|e.to_string())?;
     let proxy=event_loop.create_proxy();
     let close_proxy=event_loop.create_proxy();
     thread::spawn(move || {let result=install(pid,exe,signal,url,expected_size,client,proxy.clone());let _=proxy.send_event(UpdateEvent::Finished(result));});
-    event_loop.run(move |event,_,flow| { *flow=ControlFlow::Wait;match event {
+    event_loop.run(move |event,_,flow| { let _=&context; *flow=ControlFlow::Wait;match event {
         Event::UserEvent(UpdateEvent::Progress(p,s))=>{let script=format!("progress({p},{})",serde_json::to_string(&s).unwrap());let _=webview.evaluate_script(&script);},
         Event::UserEvent(UpdateEvent::Finished(Ok(())))=>{let _=webview.evaluate_script("progress(100,'Prospero is ready!')");let proxy=close_proxy.clone();thread::spawn(move || {thread::sleep(Duration::from_secs(3));let _=proxy.send_event(UpdateEvent::Close);});},
         Event::UserEvent(UpdateEvent::Finished(Err(e)))=>{error(&e);*flow=ControlFlow::Exit;},
