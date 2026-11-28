@@ -3,16 +3,17 @@
 use std::{env, fs, io::{Read,Write}, path::{Path, PathBuf}, thread, time::Duration};
 use tao::{dpi::{LogicalSize,PhysicalPosition,PhysicalSize}, event::{Event,WindowEvent}, event_loop::{ControlFlow,EventLoopBuilder,EventLoopProxy}, window::WindowBuilder};
 use wry::{Rect,WebContext,WebViewBuilder};
+use tao::platform::windows::WindowExtWindows;
 use base64::Engine;
 use sha2::{Digest,Sha256};
-use windows::{core::PCWSTR, Win32::{Foundation::CloseHandle, System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE}, UI::{Shell::ShellExecuteW,WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_YESNO, MB_SETFOREGROUND, MB_TOPMOST, IDYES,SW_SHOWNORMAL}}}};
+use windows::{core::{w,PCWSTR}, Win32::{Foundation::{CloseHandle,HWND}, System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE}, UI::{Shell::ShellExecuteW,WindowsAndMessaging::{FindWindowW,IsWindowVisible,MessageBoxW,SetForegroundWindow,SetWindowPos,HWND_TOPMOST,SWP_NOMOVE,SWP_NOSIZE,SWP_SHOWWINDOW, MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_YESNO, MB_SETFOREGROUND, MB_TOPMOST, IDYES,SW_SHOWNORMAL}}}};
 
 fn wide(value: &str) -> Vec<u16> { value.encode_utf16().chain(Some(0)).collect() }
-fn message(title: &str, body: &str, flags: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_STYLE) -> i32 {
+fn message(owner:Option<HWND>, title: &str, body: &str, flags: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_STYLE) -> i32 {
     let title=wide(title); let body=wide(body);
-    unsafe { MessageBoxW(None, PCWSTR(body.as_ptr()), PCWSTR(title.as_ptr()), flags | MB_SETFOREGROUND | MB_TOPMOST).0 }
+    unsafe { MessageBoxW(owner, PCWSTR(body.as_ptr()), PCWSTR(title.as_ptr()), flags | MB_SETFOREGROUND | MB_TOPMOST).0 }
 }
-fn error(text: &str) { message("Prospero updater", text, MB_OK | MB_ICONERROR); }
+fn error(text: &str) { message(None,"Prospero updater", text, MB_OK | MB_ICONERROR); }
 fn version(value: &str) -> Option<Vec<u64>> {
     let value=value.trim_start_matches(['v','V']);
     let core=value.split(['-','+']).next()?;
@@ -124,6 +125,8 @@ fn show_update(pid:u32,exe:PathBuf,signal:PathBuf,url:String,expected_size:u64,e
       </script></body></html>"#);
     let size=window.inner_size();
     let webview=WebViewBuilder::new_with_web_context(&mut context).with_html(&html).with_bounds(Rect{position:PhysicalPosition::new(0,0).into(),size:PhysicalSize::new(size.width,size.height).into()}).build(&window).map_err(|e|e.to_string())?;
+    let hwnd=HWND(window.hwnd() as _);
+    unsafe{let _=SetWindowPos(hwnd,Some(HWND_TOPMOST),0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);let _=SetForegroundWindow(hwnd);}
     let proxy=event_loop.create_proxy();
     let close_proxy=event_loop.create_proxy();
     thread::spawn(move || {
@@ -184,7 +187,8 @@ fn run() -> Result<(),String> {
     let expected_size=asset.get("size").and_then(|v|v.as_u64()).ok_or("Release asset has no size")?;
     let expected_digest=asset.get("digest").and_then(|v|v.as_str()).and_then(|s|s.strip_prefix("sha256:")).filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit())).map(str::to_ascii_lowercase);
     if expected_size==0 {return Err("Release asset is empty".into())}
-    if message("Prospero update",&format!("Prospero {tag} is available. You have {current}.\n\nInstall it now?"),MB_YESNO|MB_ICONQUESTION)!=IDYES.0 {return Ok(())}
+    let owner=unsafe{FindWindowW(None,w!("Prospero"))}.ok().filter(|hwnd|unsafe{IsWindowVisible(*hwnd)}.as_bool());
+    if message(owner,"Prospero update",&format!("Prospero {tag} is available. You have {current}.\n\nInstall it now?"),MB_YESNO|MB_ICONQUESTION)!=IDYES.0 {return Ok(())}
     let program_files=env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(||PathBuf::from(r"C:\Program Files"));
     if exe.starts_with(program_files){
         let receipt=signal.with_file_name(format!(".update-restart-{pid}"));
