@@ -1789,12 +1789,13 @@ dependencies = [
 
 [[package]]
 name = "prospero"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "base64 0.22.1",
  "embed-resource",
  "reqwest",
  "serde_json",
+ "sha2",
  "tao",
  "webview2-com",
  "windows",

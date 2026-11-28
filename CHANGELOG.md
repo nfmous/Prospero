@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3 — 2026-11-27
+
+- Restart Prospero automatically after the downloaded executable has been installed and its SHA-256 checksum matches the verified download. When GitHub provides an asset digest, verify that before installation too.
+- Retry replacing the embedded updater after restart if the previous updater process is still closing.
+- Add an **Always on top** option, off by default and saved with the other app settings.
+
 ## 0.2.2 — 2026-11-27
 
 - Keep updater prompts, errors, and progress above other windows.
