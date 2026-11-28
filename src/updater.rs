@@ -4,12 +4,12 @@ use std::{env, fs, io::{Read,Write}, path::{Path, PathBuf}, thread, time::Durati
 use tao::{dpi::{LogicalSize,PhysicalPosition,PhysicalSize}, event::{Event,WindowEvent}, event_loop::{ControlFlow,EventLoopBuilder,EventLoopProxy}, window::WindowBuilder};
 use wry::{Rect,WebContext,WebViewBuilder};
 use base64::Engine;
-use windows::{core::PCWSTR, Win32::{Foundation::CloseHandle, System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE}, UI::{Shell::ShellExecuteW,WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_YESNO, IDYES,SW_SHOWNORMAL}}}};
+use windows::{core::PCWSTR, Win32::{Foundation::CloseHandle, System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE}, UI::{Shell::ShellExecuteW,WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_YESNO, MB_SETFOREGROUND, MB_TOPMOST, IDYES,SW_SHOWNORMAL}}}};
 
 fn wide(value: &str) -> Vec<u16> { value.encode_utf16().chain(Some(0)).collect() }
 fn message(title: &str, body: &str, flags: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_STYLE) -> i32 {
     let title=wide(title); let body=wide(body);
-    unsafe { MessageBoxW(None, PCWSTR(body.as_ptr()), PCWSTR(title.as_ptr()), flags).0 }
+    unsafe { MessageBoxW(None, PCWSTR(body.as_ptr()), PCWSTR(title.as_ptr()), flags | MB_SETFOREGROUND | MB_TOPMOST).0 }
 }
 fn error(text: &str) { message("Prospero updater", text, MB_OK | MB_ICONERROR); }
 fn version(value: &str) -> Option<Vec<u64>> {
@@ -41,8 +41,9 @@ fn args() -> Result<(u32,PathBuf,String,PathBuf),String> {
     if !exe.is_absolute() || !exe.is_file() || exe.file_name().and_then(|s|s.to_str()).map(|s|!s.eq_ignore_ascii_case("prospero.exe")).unwrap_or(true) {return Err("Invalid Prospero executable path".into())}
     Ok((pid.ok_or("Missing process ID")?,exe,current.ok_or("Missing version")?,signal.ok_or("Missing exit signal path")?))
 }
-fn wait_for_exit(pid:u32) -> Result<(),String> {
+fn request_exit_and_wait(pid:u32,signal:&Path) -> Result<(),String> {
     let handle=unsafe{OpenProcess(PROCESS_SYNCHRONIZE,false,pid)}.map_err(|e|format!("Open Prospero process: {e}"))?;
+    if let Err(error)=fs::write(signal,b"update") {let _=unsafe{CloseHandle(handle)};return Err(format!("Request Prospero exit: {error}"))}
     let result=unsafe{WaitForSingleObject(handle,60_000)};
     let _=unsafe{CloseHandle(handle)};
     if result.0!=0 {return Err("Prospero did not close within one minute. Update canceled.".into())}
@@ -54,6 +55,8 @@ fn install(pid:u32,exe:PathBuf,signal:PathBuf,url:String,expected_size:u64,clien
     let temp=exe.with_file_name(format!("Prospero.exe.download-{pid}"));
     let backup=exe.with_file_name(format!("Prospero.exe.backup-{pid}"));
     let result=(|| -> Result<(),String> {
+        report(&proxy,0,"Closing Prospero");
+        request_exit_and_wait(pid,&signal)?;
         report(&proxy,0,"Downloading the new Prospero");
         let mut response=client.get(url).timeout(Duration::from_secs(300)).send().and_then(|r|r.error_for_status()).map_err(|e|format!("Download update: {e}"))?;
         let mut file=fs::File::create(&temp).map_err(|e|format!("Create update file: {e}"))?;
@@ -68,9 +71,6 @@ fn install(pid:u32,exe:PathBuf,signal:PathBuf,url:String,expected_size:u64,clien
         file.flush().map_err(|e|e.to_string())?;
         if received!=expected_size {return Err("Downloaded update size does not match the release asset".into())}
         drop(file);
-        report(&proxy,88,"Asking Prospero to close");
-        fs::write(&signal,b"update").map_err(|e|format!("Request Prospero exit: {e}"))?;
-        wait_for_exit(pid)?;
         report(&proxy,94,"Installing your update");
         thread::sleep(Duration::from_millis(300));
         fs::rename(&exe,&backup).map_err(|e|format!("Back up existing Prospero.exe: {e}"))?;
@@ -84,7 +84,8 @@ fn install(pid:u32,exe:PathBuf,signal:PathBuf,url:String,expected_size:u64,clien
 }
 fn show_update(pid:u32,exe:PathBuf,signal:PathBuf,url:String,expected_size:u64,client:reqwest::blocking::Client) -> Result<(),String> {
     let event_loop=EventLoopBuilder::<UpdateEvent>::with_user_event().build();
-    let window=WindowBuilder::new().with_title("Prospero updater").with_inner_size(LogicalSize::new(420.0,390.0)).with_resizable(false).build(&event_loop).map_err(|e|e.to_string())?;
+    let window=WindowBuilder::new().with_title("Prospero updater").with_always_on_top(true).with_inner_size(LogicalSize::new(420.0,390.0)).with_resizable(false).build(&event_loop).map_err(|e|e.to_string())?;
+    window.set_focus();
     let profile=env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(env::temp_dir).join("Prospero").join("UpdaterWebView2");
     fs::create_dir_all(&profile).map_err(|e|format!("Create updater browser data folder {}: {e}",profile.display()))?;
     let mut context=WebContext::new(Some(profile));
@@ -108,7 +109,7 @@ fn show_update(pid:u32,exe:PathBuf,signal:PathBuf,url:String,expected_size:u64,c
     event_loop.run(move |event,_,flow| { let _=&context; *flow=ControlFlow::Wait;match event {
         Event::UserEvent(UpdateEvent::Progress(p,s))=>{let script=format!("progress({p},{})",serde_json::to_string(&s).unwrap());let _=webview.evaluate_script(&script);},
         Event::UserEvent(UpdateEvent::Finished(Ok(())))=>{let _=webview.evaluate_script("progress(100,'Prospero is ready!')");let proxy=close_proxy.clone();thread::spawn(move || {thread::sleep(Duration::from_secs(3));let _=proxy.send_event(UpdateEvent::Close);});},
-        Event::UserEvent(UpdateEvent::Finished(Err(e)))=>{error(&e);*flow=ControlFlow::Exit;},
+        Event::UserEvent(UpdateEvent::Finished(Err(e)))=>{window.set_visible(false);error(&e);*flow=ControlFlow::Exit;},
         Event::UserEvent(UpdateEvent::Close)|Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>*flow=ControlFlow::Exit,
         _=>{}
     }});
@@ -139,7 +140,11 @@ fn run() -> Result<(),String> {
     let (pid,exe,current,signal)=args()?;
     let repo=repo_from_config(&exe)?;
     let client=reqwest::blocking::Client::builder().timeout(Duration::from_secs(30)).user_agent("Prospero-Updater").build().map_err(|e|e.to_string())?;
-    let release:serde_json::Value=client.get(format!("https://api.github.com/repos/{repo}/releases/latest")).send().and_then(|r|r.error_for_status()).and_then(|r|r.json()).map_err(|e|format!("Check release: {e}"))?;
+    // An hourly background check should not interrupt the user when offline.
+    let release:serde_json::Value=match client.get(format!("https://api.github.com/repos/{repo}/releases/latest")).send().and_then(|r|r.error_for_status()).and_then(|r|r.json()) {
+        Ok(release)=>release,
+        Err(_)=>return Ok(()),
+    };
     let tag=release.get("tag_name").and_then(|v|v.as_str()).ok_or("Release has no version tag")?;
     if !newer(tag,&current) {return Ok(())}
     let asset=release.get("assets").and_then(|v|v.as_array()).and_then(|assets|assets.iter().find(|a|a.get("name").and_then(|v|v.as_str()).map(|s|s.eq_ignore_ascii_case("Prospero.exe")).unwrap_or(false))).ok_or("Release has no Prospero.exe asset")?;

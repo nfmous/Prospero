@@ -1359,7 +1359,17 @@ fn main() {
     if let Ok(exe)=env::current_exe(){
         let updater=exe.with_file_name("updater.exe");
         if updater.is_file() && exe.with_file_name("updater.json").is_file(){
-            let _=std::process::Command::new(updater).arg("--pid").arg(std::process::id().to_string()).arg("--exe").arg(&exe).arg("--version").arg(env!("CARGO_PKG_VERSION")).arg("--signal").arg(&update_signal).spawn();
+            let signal=update_signal.clone();
+            std::thread::spawn(move || {
+                let mut previous:Option<std::process::Child>=None;
+                loop {
+                    let ready=previous.as_mut().is_none_or(|child|child.try_wait().map(|exit|exit.is_some()).unwrap_or(false));
+                    if ready {
+                        previous=std::process::Command::new(&updater).arg("--pid").arg(std::process::id().to_string()).arg("--exe").arg(&exe).arg("--version").arg(env!("CARGO_PKG_VERSION")).arg("--signal").arg(&signal).spawn().ok();
+                    }
+                    std::thread::sleep(Duration::from_secs(3600));
+                }
+            });
         }
     }
     if let Err(error)=unsafe{SetCurrentProcessExplicitAppUserModelID(w!("Prospero.TradeCompanion"))}{eprintln!("Could not set Prospero app identity: {error}");}

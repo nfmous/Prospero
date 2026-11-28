@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 — 2026-11-27
+
+- Keep updater prompts, errors, and progress above other windows.
+- After an update is approved, close Prospero, including when it is in the tray, and wait for it to exit before downloading or replacing the executable.
+- Check for a newer release at startup and once every hour while Prospero runs. Network failures during a background check no longer interrupt the user.
+
 ## 0.2.1 — 2026-11-27
 
 - Fixed the updater splash failing when Prospero is installed under Program Files. Its WebView2 data now lives in the current user's local app data folder instead of beside `updater.exe`.
