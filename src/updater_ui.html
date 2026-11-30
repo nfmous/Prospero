@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #11161d; color: #f2eee7; font: 14px/1.45 "Segoe UI", Arial, sans-serif; overflow: hidden; }
+    .app { height: 100vh; display: flex; flex-direction: column; padding: 24px 27px 20px; }
+    .head { display: flex; align-items: center; gap: 15px; flex: none; }
+    .head img { width: 58px; height: 58px; object-fit: contain; }
+    .eyebrow { color: #d4ae69; font-size: 10px; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; }
+    h1 { margin: 3px 0 0; font-size: 24px; line-height: 1.15; font-weight: 600; }
+    .summary { margin: 18px 0 14px; color: #aeb9c6; font-size: 13px; }
+    .summary strong { color: #f4ead7; font-weight: 600; }
+    .notes { flex: 1; min-height: 0; overflow: auto; padding: 0 5px 0 0; scrollbar-color: #57616d transparent; }
+    .patch { padding: 15px 17px 14px; margin: 0 0 10px; border: 1px solid #38424e; border-radius: 9px; background: #1d242d; }
+    .patch h2 { margin: 0; color: #efc57c; font-size: 13px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+    .rule { height: 1px; background: #48515b; margin: 10px 0 11px; }
+    .body { color: #d6dde5; font-size: 13px; overflow-wrap: anywhere; }
+    .body p, .body ul { margin: 0 0 8px; }
+    .body p:last-child, .body ul:last-child { margin-bottom: 0; }
+    .body ul { padding-left: 19px; }
+    .body li { margin: 3px 0; }
+    .body strong { color: #f3ead8; }
+    .empty { color: #9da7b3; font-style: italic; }
+    .actions { display: flex; justify-content: flex-end; gap: 9px; flex: none; padding-top: 16px; }
+    button { min-width: 112px; padding: 9px 15px; border: 1px solid #58616c; border-radius: 6px; color: #eceff3; background: #2a323d; font: 600 13px "Segoe UI", Arial, sans-serif; cursor: pointer; }
+    button:hover { background: #35404d; }
+    button.primary { border-color: #b99a63; background: #ad874b; color: #171818; }
+    button.primary:hover { background: #c49c5b; }
+    button:disabled { opacity: .6; cursor: default; }
+    #progress-view { align-items: center; justify-content: center; text-align: center; }
+    #progress-view img { width: 110px; height: 110px; object-fit: contain; }
+    #progress-view h1 { margin-top: 15px; }
+    #status { margin: 13px 0 16px; color: #c5ced7; min-height: 22px; }
+    #joke { color: #e9bb70; margin-bottom: 20px; min-height: 24px; }
+    .track { width: 100%; height: 15px; border-radius: 9px; background: #303b47; overflow: hidden; border: 1px solid #53606e; }
+    #bar { height: 100%; width: 0; background: linear-gradient(90deg,#e5a14f,#f4cf79); transition: width .2s; }
+    #percent { color: #aeb9c6; margin-top: 9px; font-size: 12px; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="prompt-view" class="app" hidden>
+    <div class="head"><img src="data:image/png;base64,__LOGO_DATA__" alt=""><div><div class="eyebrow">Update available</div><h1>What's new in Prospero</h1></div></div>
+    <div id="summary" class="summary"></div>
+    <div id="notes" class="notes" aria-label="Changes since your version"></div>
+    <div class="actions"><button id="later">Later</button><button id="install" class="primary">Update now</button></div>
+  </div>
+  <div id="progress-view" class="app" hidden>
+    <img src="data:image/png;base64,__LOGO_DATA__" alt="">
+    <h1>Updating Prospero</h1>
+    <div id="status">Getting started…</div>
+    <div id="joke">Grilling cheese…</div>
+    <div class="track"><div id="bar"></div></div>
+    <div id="percent">0%</div>
+  </div>
+  <script>
+    const payload=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('__PAYLOAD_DATA__'),c=>c.charCodeAt(0))));
+    const promptView=document.getElementById('prompt-view'),progressView=document.getElementById('progress-view');
+    function showProgress(){promptView.hidden=true;progressView.hidden=false;}
+    function progress(percent,status){showProgress();document.getElementById('bar').style.width=percent+'%';document.getElementById('percent').textContent=percent+'%';document.getElementById('status').textContent=status;}
+    if(payload.prompt){
+      promptView.hidden=false;
+      const summary=document.getElementById('summary');
+      summary.append('Your version: ');const old=document.createElement('strong');old.textContent=payload.current;summary.append(old,'   →   New version: ');const newest=document.createElement('strong');newest.textContent=payload.latest;summary.append(newest);
+      const notes=document.getElementById('notes');
+      for(const patch of payload.patches){
+        const card=document.createElement('section');card.className='patch';
+        const heading=document.createElement('h2');heading.textContent='Patch '+patch.version;card.appendChild(heading);
+        const rule=document.createElement('div');rule.className='rule';card.appendChild(rule);
+        const body=document.createElement('div');body.className='body';card.appendChild(body);
+        const lines=patch.notes.split(/\r?\n/);let list=null;
+        for(const raw of lines){const line=raw.trim();if(!line){list=null;continue}const bullet=line.match(/^[-*]\s+(.*)$/);if(bullet){if(!list){list=document.createElement('ul');body.appendChild(list)}const item=document.createElement('li');item.textContent=bullet[1];list.appendChild(item)}else{list=null;const paragraph=document.createElement('p');if(/^#{1,6}\s+/.test(line)){const bold=document.createElement('strong');bold.textContent=line.replace(/^#{1,6}\s+/,'');paragraph.appendChild(bold)}else paragraph.textContent=line;body.appendChild(paragraph)}}
+        if(!body.childElementCount){const empty=document.createElement('p');empty.className='empty';empty.textContent='No release notes provided.';body.appendChild(empty)}
+        notes.appendChild(card);
+      }
+      document.getElementById('later').onclick=()=>window.ipc.postMessage('later');
+      document.getElementById('install').onclick=()=>{document.getElementById('install').disabled=true;window.ipc.postMessage('approve');showProgress()};
+    }else showProgress();
+    const jokes=['Grilling cheese…','Putting the 1 next to the 0…','Teaching pixels to behave…','Polishing the loot goblins…','Convincing electrons to cooperate…','Rearranging the digital furniture…'];
+    let jokeIndex=0;setInterval(()=>{if(progressView.hidden)return;jokeIndex=(jokeIndex+1)%jokes.length;document.getElementById('joke').textContent=jokes[jokeIndex]},1800);
+  </script>
+</body>
+</html>

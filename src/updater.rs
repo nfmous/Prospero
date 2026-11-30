@@ -6,7 +6,7 @@ use wry::{Rect,WebContext,WebViewBuilder};
 use tao::platform::windows::WindowExtWindows;
 use base64::Engine;
 use sha2::{Digest,Sha256};
-use windows::{core::{w,PCWSTR}, Win32::{Foundation::{CloseHandle,HWND}, System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE}, UI::{Shell::ShellExecuteW,WindowsAndMessaging::{FindWindowW,IsWindowVisible,MessageBoxW,SetForegroundWindow,SetWindowPos,HWND_TOPMOST,SWP_NOMOVE,SWP_NOSIZE,SWP_SHOWWINDOW, MB_ICONERROR, MB_ICONQUESTION, MB_OK, MB_YESNO, MB_SETFOREGROUND, MB_TOPMOST, IDYES,SW_SHOWNORMAL}}}};
+use windows::{core::PCWSTR, Win32::{Foundation::{CloseHandle,HWND}, System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE}, UI::{Shell::ShellExecuteW,WindowsAndMessaging::{MessageBoxW,SetForegroundWindow,SetWindowPos,HWND_TOPMOST,SWP_NOMOVE,SWP_NOSIZE,SWP_SHOWWINDOW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,SW_SHOWNORMAL}}}};
 
 fn wide(value: &str) -> Vec<u16> { value.encode_utf16().chain(Some(0)).collect() }
 fn message(owner:Option<HWND>, title: &str, body: &str, flags: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_STYLE) -> i32 {
@@ -51,7 +51,8 @@ fn request_exit_and_wait(pid:u32,signal:&Path) -> Result<(),String> {
     if result.0!=0 {return Err("Prospero did not close within one minute. Update canceled.".into())}
     Ok(())
 }
-enum UpdateEvent { Progress(u8,String), Finished(Result<(),String>), Close }
+struct UpdatePrompt { current:String, latest:String, patches:Vec<(String,String)> }
+enum UpdateEvent { Approve, Later, Progress(u8,String), ElevatedStarted, Finished(Result<(),String>), Close }
 fn report(proxy:&EventLoopProxy<UpdateEvent>,percent:u8,status:&str) {let _=proxy.send_event(UpdateEvent::Progress(percent,status.into()));}
 fn file_digest(path:&Path)->Result<String,String>{
     let mut file=fs::File::open(path).map_err(|e|format!("Open {} for verification: {e}",path.display()))?;
@@ -104,44 +105,77 @@ fn restart_prospero(exe:&Path)->Result<(),String>{
     std::process::Command::new(exe).current_dir(exe.parent().ok_or("Missing install folder")?).spawn().map_err(|e|format!("Update installed, but Prospero could not restart: {e}"))?;
     Ok(())
 }
-fn show_update(pid:u32,exe:PathBuf,signal:PathBuf,url:String,expected_size:u64,expected_digest:Option<String>,receipt:Option<PathBuf>,client:reqwest::blocking::Client) -> Result<(),String> {
+fn show_update(pid:u32,exe:PathBuf,signal:PathBuf,url:String,expected_size:u64,expected_digest:Option<String>,receipt:Option<PathBuf>,client:reqwest::blocking::Client,prompt:Option<UpdatePrompt>) -> Result<(),String> {
     let event_loop=EventLoopBuilder::<UpdateEvent>::with_user_event().build();
-    let window=WindowBuilder::new().with_title("Prospero updater").with_always_on_top(true).with_inner_size(LogicalSize::new(420.0,390.0)).with_resizable(false).build(&event_loop).map_err(|e|e.to_string())?;
-    window.set_focus();
-    let profile=env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(env::temp_dir).join("Prospero").join("UpdaterWebView2");
+    let asks_user=prompt.is_some();
+    let height=if asks_user{600.0}else{390.0};
+    let width=if asks_user{550.0}else{420.0};
+    let window=WindowBuilder::new().with_title("Prospero updater").with_always_on_top(true).with_inner_size(LogicalSize::new(width,height)).with_resizable(false).build(&event_loop).map_err(|e|e.to_string())?;
+    let profile_name=if asks_user{"UpdaterPromptWebView2"}else{"UpdaterWebView2"};
+    let profile=env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(env::temp_dir).join("Prospero").join(profile_name);
     fs::create_dir_all(&profile).map_err(|e|format!("Create updater browser data folder {}: {e}",profile.display()))?;
     let mut context=WebContext::new(Some(profile));
     let logo=base64::engine::general_purpose::STANDARD.encode(include_bytes!("logo_128.png"));
-    let html=format!(r#"<!doctype html><html><head><meta charset="utf-8"><style>
-      *{{box-sizing:border-box}}body{{margin:0;background:#10151d;color:#f6f0e5;font-family:Segoe UI,Arial,sans-serif;text-align:center;overflow:hidden}}
-      .wrap{{padding:23px 30px}}img{{width:128px;height:128px;object-fit:contain}}h1{{font-size:25px;margin:8px 0 5px}}#status{{font-size:14px;color:#c7d0da;height:22px}}
-      #joke{{font-size:17px;color:#f5c66d;margin:16px 0 18px;min-height:26px}}.track{{height:16px;border-radius:10px;background:#323b48;overflow:hidden;border:1px solid #53606e}}
-      #bar{{height:100%;width:0%;background:linear-gradient(90deg,#f5ab4e,#f7d477);transition:width .2s}}#percent{{font-size:13px;margin-top:9px;color:#b8c3cd}}
-      </style></head><body><div class="wrap"><img src="data:image/png;base64,{logo}"><h1>Updating Prospero</h1><div id="status">Getting started...</div>
-      <div id="joke">Grilling cheese...</div><div class="track"><div id="bar"></div></div><div id="percent">0%</div></div><script>
-      const lines=['Grilling cheese...','Putting the 1 next to the 0...','Teaching pixels to behave...','Polishing the loot goblins...','Convincing electrons to cooperate...','Making the progress bar feel important...','Rearranging the digital furniture...'];
-      let i=0;setInterval(()=>{{i=(i+1)%lines.length;document.getElementById('joke').textContent=lines[i]}},1800);
-      function progress(p,s){{document.getElementById('bar').style.width=p+'%';document.getElementById('percent').textContent=p+'%';document.getElementById('status').textContent=s;}}
-      </script></body></html>"#);
+    let payload=match prompt {Some(prompt)=>serde_json::json!({"prompt":true,"current":prompt.current,"latest":prompt.latest,"patches":prompt.patches.into_iter().map(|(version,notes)|serde_json::json!({"version":version,"notes":notes})).collect::<Vec<_>>()}),None=>serde_json::json!({"prompt":false})};
+    let payload=base64::engine::general_purpose::STANDARD.encode(payload.to_string());
+    let html=include_str!("updater_ui.html").replace("__LOGO_DATA__",&logo).replace("__PAYLOAD_DATA__",&payload);
     let size=window.inner_size();
-    let webview=WebViewBuilder::new_with_web_context(&mut context).with_html(&html).with_bounds(Rect{position:PhysicalPosition::new(0,0).into(),size:PhysicalSize::new(size.width,size.height).into()}).build(&window).map_err(|e|e.to_string())?;
+    let input_proxy=event_loop.create_proxy();
+    let webview=WebViewBuilder::new_with_web_context(&mut context).with_html(&html).with_bounds(Rect{position:PhysicalPosition::new(0,0).into(),size:PhysicalSize::new(size.width,size.height).into()}).with_ipc_handler(move |message|{
+        let event=match message.body().as_str(){"approve"=>UpdateEvent::Approve,"later"=>UpdateEvent::Later,_=>return};
+        let _=input_proxy.send_event(event);
+    }).build(&window).map_err(|e|e.to_string())?;
     let hwnd=HWND(window.hwnd() as _);
     unsafe{let _=SetWindowPos(hwnd,Some(HWND_TOPMOST),0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);let _=SetForegroundWindow(hwnd);}
     let proxy=event_loop.create_proxy();
-    let close_proxy=event_loop.create_proxy();
-    thread::spawn(move || {
-        let result=install(pid,exe,signal,url,expected_size,expected_digest,receipt.is_none(),client,proxy.clone());
-        let result=if let Some(path)=receipt {
-            let status=match &result {Ok(())=>"ok".to_string(),Err(error)=>format!("error:{error}")};
-            match fs::write(&path,status) {Ok(())=>result,Err(error)=>Err(format!("Update finished, but could not notify the restart launcher: {error}"))}
-        }else{result};
-        let _=proxy.send_event(UpdateEvent::Finished(result));
-    });
+    let close_proxy=proxy.clone();
+    if !asks_user{let _=proxy.send_event(UpdateEvent::Approve);}
+    let mut job=Some((pid,exe,signal,url,expected_size,expected_digest,receipt,client));
+    let mut started=false;
+    let mut finished=false;
     event_loop.run(move |event,_,flow| { let _=&context; *flow=ControlFlow::Wait;match event {
+        Event::UserEvent(UpdateEvent::Approve) if !started=>{
+            let Some((pid,exe,signal,url,size,digest,receipt,client))=job.take() else{return};
+            started=true;
+            let _=webview.evaluate_script("showProgress()");
+            let proxy=proxy.clone();
+            thread::spawn(move || {
+                let result=(||->Result<(),String>{
+                    if let Some(receipt)=receipt {
+                        let result=install(pid,exe,signal,url,size,digest,false,client,proxy.clone());
+                        let status=match &result{Ok(())=>"ok".to_string(),Err(error)=>format!("error:{error}")};
+                        fs::write(&receipt,status).map_err(|error|format!("Update finished, but could not notify the restart launcher: {error}"))?;
+                        result
+                    }else{
+                        let program_files=env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(||PathBuf::from(r"C:\Program Files"));
+                        if exe.starts_with(program_files){
+                            let receipt=signal.with_file_name(format!(".update-restart-{pid}"));
+                            let _=fs::remove_file(&receipt);
+                            report(&proxy,0,"Waiting for administrator permission");
+                            elevate_update(pid,&exe,&signal,&url,size,digest.as_deref(),&receipt)?;
+                            let _=proxy.send_event(UpdateEvent::ElevatedStarted);
+                            for _ in 0..2100 {
+                                if let Ok(status)=fs::read_to_string(&receipt){
+                                    let _=fs::remove_file(&receipt);
+                                    if status=="ok"{return restart_prospero(&exe)}
+                                    return Err(status.trim_start_matches("error:").to_string())
+                                }
+                                thread::sleep(Duration::from_millis(200));
+                            }
+                            Err("Update did not report completion; restart Prospero manually if it was installed".into())
+                        }else{install(pid,exe,signal,url,size,digest,true,client,proxy.clone())}
+                    }
+                })();
+                let _=proxy.send_event(UpdateEvent::Finished(result));
+            });
+        },
+        Event::UserEvent(UpdateEvent::Later) if !started=>*flow=ControlFlow::Exit,
         Event::UserEvent(UpdateEvent::Progress(p,s))=>{let script=format!("progress({p},{})",serde_json::to_string(&s).unwrap());let _=webview.evaluate_script(&script);},
-        Event::UserEvent(UpdateEvent::Finished(Ok(())))=>{let _=webview.evaluate_script("progress(100,'Prospero is ready!')");let proxy=close_proxy.clone();thread::spawn(move || {thread::sleep(Duration::from_secs(3));let _=proxy.send_event(UpdateEvent::Close);});},
-        Event::UserEvent(UpdateEvent::Finished(Err(e)))=>{window.set_visible(false);error(&e);*flow=ControlFlow::Exit;},
-        Event::UserEvent(UpdateEvent::Close)|Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>*flow=ControlFlow::Exit,
+        Event::UserEvent(UpdateEvent::ElevatedStarted)=>window.set_visible(false),
+        Event::UserEvent(UpdateEvent::Finished(Ok(())))=>{finished=true;let _=webview.evaluate_script("progress(100,'Prospero is ready!')");let proxy=close_proxy.clone();thread::spawn(move || {thread::sleep(Duration::from_secs(3));let _=proxy.send_event(UpdateEvent::Close);});},
+        Event::UserEvent(UpdateEvent::Finished(Err(e)))=>{finished=true;window.set_visible(false);error(&e);*flow=ControlFlow::Exit;},
+        Event::UserEvent(UpdateEvent::Close)=>*flow=ControlFlow::Exit,
+        Event::WindowEvent{event:WindowEvent::CloseRequested,..} if !started||finished=>*flow=ControlFlow::Exit,
         _=>{}
     }});
 }
@@ -167,9 +201,28 @@ fn apply(payload:&str)->Result<(),String>{
     if !exe.is_absolute() || !signal.is_absolute() || !receipt.is_absolute() || !exe.is_file() || !exe.file_name().and_then(|s|s.to_str()).map(|s|s.eq_ignore_ascii_case("Prospero.exe")).unwrap_or(false){return Err("Invalid update paths".into())}
     if !url.starts_with("https://github.com/"){return Err("Invalid release download URL".into())}
     let client=reqwest::blocking::Client::builder().timeout(Duration::from_secs(30)).user_agent("Prospero-Updater").build().map_err(|e|e.to_string())?;
-    let result=show_update(pid,exe,signal,url,size,digest,Some(receipt.clone()),client);
+    let result=show_update(pid,exe,signal,url,size,digest,Some(receipt.clone()),client,None);
     if let Err(error)=&result {let _=fs::write(receipt,format!("error:{error}"));}
     result
+}
+fn changes_since(client:&reqwest::blocking::Client,repo:&str,current:&str,latest:&serde_json::Value)->Vec<(String,String)>{
+    let latest_tag=latest.get("tag_name").and_then(|v|v.as_str()).unwrap_or("");
+    let mut patches=Vec::new();
+    for page in 1..=5 {
+        let releases:Vec<serde_json::Value>=match client.get(format!("https://api.github.com/repos/{repo}/releases?per_page=100&page={page}")).send().and_then(|r|r.error_for_status()).and_then(|r|r.json()) {Ok(items)=>items,Err(_)=>break};
+        let count=releases.len();
+        for release in releases {
+            let Some(tag)=release.get("tag_name").and_then(|v|v.as_str()) else{continue};
+            if newer(tag,current)&&!newer(tag,latest_tag){
+                let notes=release.get("body").and_then(|v|v.as_str()).unwrap_or("").trim().to_string();
+                patches.push((tag.to_string(),notes));
+            }
+        }
+        if count<100{break}
+    }
+    if !patches.iter().any(|(tag,_)|tag==latest_tag){patches.push((latest_tag.into(),latest.get("body").and_then(|v|v.as_str()).unwrap_or("").trim().into()));}
+    patches.sort_by(|a,b|version(&b.0).cmp(&version(&a.0)));
+    patches
 }
 fn run() -> Result<(),String> {
     let (pid,exe,current,signal)=args()?;
@@ -187,23 +240,9 @@ fn run() -> Result<(),String> {
     let expected_size=asset.get("size").and_then(|v|v.as_u64()).ok_or("Release asset has no size")?;
     let expected_digest=asset.get("digest").and_then(|v|v.as_str()).and_then(|s|s.strip_prefix("sha256:")).filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit())).map(str::to_ascii_lowercase);
     if expected_size==0 {return Err("Release asset is empty".into())}
-    let owner=unsafe{FindWindowW(None,w!("Prospero"))}.ok().filter(|hwnd|unsafe{IsWindowVisible(*hwnd)}.as_bool());
-    if message(owner,"Prospero update",&format!("Prospero {tag} is available. You have {current}.\n\nInstall it now?"),MB_YESNO|MB_ICONQUESTION)!=IDYES.0 {return Ok(())}
-    let program_files=env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(||PathBuf::from(r"C:\Program Files"));
-    if exe.starts_with(program_files){
-        let receipt=signal.with_file_name(format!(".update-restart-{pid}"));
-        let _=fs::remove_file(&receipt);
-        elevate_update(pid,&exe,&signal,url,expected_size,expected_digest.as_deref(),&receipt)?;
-        for _ in 0..2100 {
-            if let Ok(status)=fs::read_to_string(&receipt){
-                let _=fs::remove_file(&receipt);
-                if status=="ok" {restart_prospero(&exe)?;}
-                return Ok(())
-            }
-            thread::sleep(Duration::from_millis(200));
-        }
-        Err("Update did not report completion; restart Prospero manually if it was installed".into())
-    }else{show_update(pid,exe,signal,url.to_string(),expected_size,expected_digest,None,client)}
+    let patches=changes_since(&client,&repo,&current,&release);
+    let prompt=UpdatePrompt{current,latest:tag.to_string(),patches};
+    show_update(pid,exe,signal,url.to_string(),expected_size,expected_digest,None,client,Some(prompt))
 }
 fn main() {let args:Vec<String>=env::args().collect();let result=if args.get(1).map(String::as_str)==Some("--apply"){args.get(2).ok_or_else(||"Missing update settings".to_string()).and_then(|s|apply(s))}else{run()};if let Err(e)=result{error(&e)}}
 

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.3.0 — 2026-11-30
+
+### Trade windows
+
+- The Path of Exile account header is slimmer and stays at the top of the page. It uses the site's account, currency, message, and log-out controls, then scrolls away with the trade results.
+- Language flags move into a small control at the top edge that appears on hover.
+- The trade page uses a pure black outer background. Background styling is applied at document start, while listing images are marked for lazy loading and low fetch priority so listing details can appear sooner. Actual load order still depends on the browser and network.
+- Horizontal scrollbars are hidden and vertical scrollbars are narrower and less prominent.
+
+### Sessions and controls
+
+- The sessions sidebar can slide off the right side and reopen from an edge arrow. The collapse arrow is attached to the sessions panel and appears only when its small edge area is hovered or focused.
+- The resize divider is a thin line with a wider invisible drag target.
+- The hideout travel shortcut can be changed in Options. The shortcut works globally when configured, so it can be used without focusing the Prospero window.
+
+### Updates
+
+- The updater displays release notes for versions newer than the installed version before asking to install an update.
+- The updater shows progress in its own window and handles updates in Program Files with administrator permission.
+
+Shopping-list and browser-extension development features remain unavailable in release builds.
+
 ## 0.2.4 — 2026-11-28
 
 - Refresh trade session icons and currency conversions when search results load or change after the session opens.
