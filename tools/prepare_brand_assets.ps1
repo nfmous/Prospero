@@ -1,8 +1,8 @@
 Add-Type -AssemblyName System.Drawing
-$sourcePath = Join-Path $PSScriptRoot '..\src\logo.png'
+$sourcePath = Join-Path $PSScriptRoot '..\prospero_logo.png'
 $source = [System.Drawing.Bitmap]::new($sourcePath)
 try {
-    foreach ($size in @(32, 64)) {
+    foreach ($size in @(32, 64, 128)) {
         $bitmap = [System.Drawing.Bitmap]::new($size, $size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
         try {
             $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
@@ -12,10 +12,8 @@ try {
                 $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
                 $graphics.DrawImage($source, 0, 0, $size, $size)
             } finally { $graphics.Dispose() }
-            if ($size -eq 32) {
-                $bitmap.Save((Join-Path $PSScriptRoot '..\src\logo_32.png'), [System.Drawing.Imaging.ImageFormat]::Png)
-            } else {
-                $bitmap.Save((Join-Path $PSScriptRoot '..\src\logo_64.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+            $bitmap.Save((Join-Path $PSScriptRoot "..\src\logo_$size.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+            if ($size -eq 64) {
                 $rgba = [byte[]]::new($size * $size * 4)
                 for ($y = 0; $y -lt $size; $y++) {
                     for ($x = 0; $x -lt $size; $x++) {
@@ -32,6 +30,11 @@ try {
         } finally { $bitmap.Dispose() }
     }
 } finally { $source.Dispose() }
+
+$extensionIcon = Join-Path $PSScriptRoot '..\Prospero_Chrome-main\icon_128.png'
+if (Test-Path (Split-Path -Parent $extensionIcon)) {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\logo_128.png') -Destination $extensionIcon -Force
+}
 
 $iconPath = Join-Path $PSScriptRoot '..\src\logo.ico'
 $iconStream = [System.IO.File]::Create($iconPath)

@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.4.0 — 2026-12-01
+
+### Find more matching listings
+
+- Added **Deep Search** to each trade window. It presses the trade site's **Load More** button as results arrive, loading up to 10 pages total, including the initial page. The page cap can be set independently for each trade and has a default in Options.
+- Deep Search waits at least one second after a page has loaded before requesting the next one. Trade fetches still pass through Prospero's shared pacing and rate-limit queue across all sessions. The run stops at its page cap, when results run out, when the search changes, or when the button is pressed again.
+- Added a **Sellers** view that groups currently loaded matching listings by seller and shows each seller's item count. Selecting a seller highlights their listings; the top-seller control displays the leading count.
+- Seller counts use unique loaded listing IDs and omit expired and exchange rows. The panel orders sellers by the number of matching items currently visible to Prospero; it updates as new results arrive.
+- Added **Alt+Shift+T** to travel to the seller with the most loaded matching listings. The usual travel price threshold and in-demand confirmation settings still apply. Counts are based on loaded results, so Deep Search can reveal more matches.
+- The top-seller shortcut is reserved separately from the configurable active-trade teleport shortcut in Options, avoiding a collision between the two actions.
+
+### Refresh and travel
+
+- Added **Refresh Search** in each trade window and the global **Ctrl+Shift+R** shortcut for the expanded trade. Refresh reruns the site's search using its current filters, clears stale unavailable-listing state, and stops any active Deep Search run. If the site's Search button is unavailable, Prospero reloads the trade page.
+- The refresh button is alongside Deep Search and Sellers in the trade window. The global shortcut works when the game has focus, so a stale trade search can be refreshed without switching to Prospero.
+- A second teleport to the same seller now presses **Travel to Hideout** again, highlights that listing in the trade window, and scrolls it into view. The last seller is remembered across trade sessions. The action is no longer held behind the prior four-second status timer; a temporarily disabled travel button is watched for availability.
+- A failed or expired listing clears the remembered seller, allowing the next eligible listing to be chosen. Refreshing a search also clears its local unavailable-listing and repeat-selection state.
+- Travel status reports which seller is being contacted, when a repeated teleport highlights an item, when a listing expires, when no suitable listing is loaded, and when in-demand confirmation is used.
+
+### In-game status
+
+- Added a separate, click-through, always-on-top trade toast over the foreground Path of Exile window. It recognizes visible window titles beginning with **Path of Exile**, including Path of Exile 2, and places the toast at screen center horizontally and 20% above the game window's bottom edge.
+- The toast follows the active game's window position during its display period and does not take keyboard or mouse focus away from the game. When the game is not foreground, it stays hidden instead of covering another application.
+- Trade actions, search refreshes, and Deep Search progress now send short status messages to the in-game toast as well as the trade window. The overlay hides when the game is not foreground or when its four-second message expires.
+- The toast is drawn natively with a transparent surrounding area, fixing the large white background seen with the earlier WebView overlay.
+
+### Branding and development
+
+- Replaced the app's window, taskbar, installer, and updater artwork with assets derived from the new root `prospero_logo.png`. The source logo and required generated sizes are tracked so future builds retain the branding.
+- Expanded development checks for seller grouping, travel selection, and Deep Search page pacing and limits. Development trade traces remain in ignored `dev/data/` and are excluded from the release.
+
+The release remains a single `Prospero.exe` with its updater embedded. Shopping-list and browser-extension development features remain unavailable in release builds.
+
 ## 0.3.0 — 2026-11-30
 
 ### Trade windows

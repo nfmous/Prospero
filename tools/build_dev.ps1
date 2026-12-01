@@ -7,7 +7,7 @@ $env:CARGO_INCREMENTAL = '0'
 if ($Check) {
     cargo test --offline --bin prospero --bin updater
     if ($LASTEXITCODE -ne 0) { throw 'Rust tests failed' }
-    foreach ($script in @('check_embedded_js.js', 'check_shell_js.js', 'check_dev_trace.js')) {
+    foreach ($script in @('check_embedded_js.js', 'check_shell_js.js', 'check_dev_trace.js', 'check_seller_grouping.js', 'check_deep_search.js')) {
         node (Join-Path $PSScriptRoot $script)
         if ($LASTEXITCODE -ne 0) { throw "$script failed" }
     }

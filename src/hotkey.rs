@@ -4,6 +4,8 @@ use windows::Win32::{Foundation::{HWND,LPARAM,LRESULT,WPARAM},UI::{Input::Keyboa
 use crate::Command;
 
 const HOTKEY_ID:i32=0x5052;
+const SELLER_HOTKEY_ID:i32=0x5053;
+const REFRESH_HOTKEY_ID:i32=0x5054;
 const SUBCLASS_ID:usize=2;
 
 #[derive(Clone,PartialEq,Eq)]
@@ -39,15 +41,17 @@ pub fn parse(value:&str)->Option<Hotkey>{
     Some(Hotkey{label:label.join("+"),modifiers,key})
 }
 
-pub struct Guard {hwnd:HWND,_proxy:Box<EventLoopProxy<Command>>,active:Option<Hotkey>}
+pub struct Guard {hwnd:HWND,_proxy:Box<EventLoopProxy<Command>>,active:Option<Hotkey>,seller_active:bool,refresh_active:bool}
 impl Guard {
     pub fn new(window:&Window,proxy:EventLoopProxy<Command>)->Result<Self,String>{
         let hwnd=HWND(window.hwnd() as _);
         let proxy=Box::new(proxy);
         if !unsafe{SetWindowSubclass(hwnd,Some(hotkey_proc),SUBCLASS_ID,&*proxy as *const _ as usize)}.as_bool(){return Err("Could not receive global hotkeys".into())}
-        Ok(Self{hwnd,_proxy:proxy,active:None})
+        Ok(Self{hwnd,_proxy:proxy,active:None,seller_active:false,refresh_active:false})
     }
     pub fn register(&mut self,hotkey:Hotkey)->Result<(),String>{
+        if hotkey.label=="Shift+Alt+T"{return Err("Alt+Shift+T is reserved for travel to the seller with the most matching listings".into())}
+        if hotkey.label=="Ctrl+Shift+R"{return Err("Ctrl+Shift+R is reserved for refreshing the active trade search".into())}
         if self.active.as_ref()==Some(&hotkey){return Ok(())}
         if self.active.is_some(){let _=unsafe{UnregisterHotKey(Some(self.hwnd),HOTKEY_ID)};}
         match unsafe{RegisterHotKey(Some(self.hwnd),HOTKEY_ID,hotkey.modifiers,hotkey.key)}{
@@ -59,13 +63,35 @@ impl Guard {
             }
         }
     }
+    pub fn register_seller(&mut self)->Result<(),String>{
+        unsafe{RegisterHotKey(Some(self.hwnd),SELLER_HOTKEY_ID,MOD_ALT|MOD_SHIFT|MOD_NOREPEAT,'T' as u32)}
+            .map_err(|error|format!("Alt+Shift+T is unavailable: {error}"))?;
+        self.seller_active=true;
+        Ok(())
+    }
+    pub fn register_refresh(&mut self)->Result<(),String>{
+        unsafe{RegisterHotKey(Some(self.hwnd),REFRESH_HOTKEY_ID,MOD_CONTROL|MOD_SHIFT|MOD_NOREPEAT,'R' as u32)}
+            .map_err(|error|format!("Ctrl+Shift+R is unavailable: {error}"))?;
+        self.refresh_active=true;
+        Ok(())
+    }
 }
-impl Drop for Guard {fn drop(&mut self){unsafe{if self.active.is_some(){let _=UnregisterHotKey(Some(self.hwnd),HOTKEY_ID);}let _=RemoveWindowSubclass(self.hwnd,Some(hotkey_proc),SUBCLASS_ID);}}}
+impl Drop for Guard {fn drop(&mut self){unsafe{if self.active.is_some(){let _=UnregisterHotKey(Some(self.hwnd),HOTKEY_ID);}if self.seller_active{let _=UnregisterHotKey(Some(self.hwnd),SELLER_HOTKEY_ID);}if self.refresh_active{let _=UnregisterHotKey(Some(self.hwnd),REFRESH_HOTKEY_ID);}let _=RemoveWindowSubclass(self.hwnd,Some(hotkey_proc),SUBCLASS_ID);}}}
 
 unsafe extern "system" fn hotkey_proc(hwnd:HWND,message:u32,wparam:WPARAM,lparam:LPARAM,_subclass:usize,reference:usize)->LRESULT{
     if message==WM_HOTKEY&&wparam.0==HOTKEY_ID as usize{
         let proxy=&*(reference as *const EventLoopProxy<Command>);
         let _=proxy.send_event(Command::HotkeyTravel);
+        return LRESULT(0)
+    }
+    if message==WM_HOTKEY&&wparam.0==SELLER_HOTKEY_ID as usize{
+        let proxy=&*(reference as *const EventLoopProxy<Command>);
+        let _=proxy.send_event(Command::HotkeySeller);
+        return LRESULT(0)
+    }
+    if message==WM_HOTKEY&&wparam.0==REFRESH_HOTKEY_ID as usize{
+        let proxy=&*(reference as *const EventLoopProxy<Command>);
+        let _=proxy.send_event(Command::HotkeyRefresh);
         return LRESULT(0)
     }
     DefSubclassProc(hwnd,message,wparam,lparam)
