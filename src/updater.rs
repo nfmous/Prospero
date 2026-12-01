@@ -17,7 +17,8 @@ fn error(text: &str) { message(None,"Prospero updater", text, MB_OK | MB_ICONERR
 fn version(value: &str) -> Option<Vec<u64>> {
     let value=value.trim_start_matches(['v','V']);
     let core=value.split(['-','+']).next()?;
-    let parts=core.split('.').map(str::parse::<u64>).collect::<Result<Vec<_>,_>>().ok()?;
+    let mut parts=core.split('.').map(str::parse::<u64>).collect::<Result<Vec<_>,_>>().ok()?;
+    if parts.len()==2 {parts.push(0)}
     (parts.len()==3).then_some(parts)
 }
 fn newer(latest: &str, current: &str) -> bool {
@@ -247,4 +248,4 @@ fn run() -> Result<(),String> {
 fn main() {let args:Vec<String>=env::args().collect();let result=if args.get(1).map(String::as_str)==Some("--apply"){args.get(2).ok_or_else(||"Missing update settings".to_string()).and_then(|s|apply(s))}else{run()};if let Err(e)=result{error(&e)}}
 
 #[cfg(test)]
-mod tests { use super::*; #[test] fn versions() { assert!(newer("v1.2.0","1.1.9")); assert!(!newer("v1.2.0","1.2.0")); assert!(!newer("bad","1.0.0")); } }
+mod tests { use super::*; #[test] fn versions() { assert!(newer("v1.2.0","1.1.9")); assert!(newer("v0.4","0.3.0")); assert!(!newer("v0.4","0.4.0")); assert!(!newer("v1.2.0","1.2.0")); assert!(!newer("bad","1.0.0")); } }

@@ -2,6 +2,10 @@
 
 ## 0.4.0 — 2026-12-01
 
+### Update detection
+
+- Published under the three-part tag **v0.4.0**, which existing Prospero installations recognize as newer than 0.3.0. The updater also now accepts two-part tags such as `v0.4` for future releases.
+
 ### Find more matching listings
 
 - Added **Deep Search** to each trade window. It presses the trade site's **Load More** button as results arrive, loading up to 10 pages total, including the initial page. The page cap can be set independently for each trade and has a default in Options.
