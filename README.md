@@ -41,6 +41,8 @@ The installed directory contains `Prospero.exe` and an extracted `updater.exe`. 
 
 When a public GitHub release source has been configured, Prospero starts its companion updater at launch. If a release tag is newer than the running version and the release contains a `Prospero.exe` asset, the updater shows the release notes for each newer version and asks before installing it. During an approved update it shows download progress, closes Prospero, waits for the process to exit, and replaces the installed executable. A Program Files update requests administrator permission. If replacement fails, the previous executable is restored.
 
+Supported updates also keep a versioned copy of the original executable and updater in the installation's `backups` folder. If Prospero did not close normally, its next launch can offer an older backup for that run while leaving the installed version in place. The fallback can still detect a newer release. See [UPDATING.md](UPDATING.md) for backup layout and the first-upgrade limitation.
+
 Official release builds are configured to check `nfmous/Prospero`. Local builds made without a repository name have release checks disabled. See [UPDATING.md](UPDATING.md) for release packaging and version-tag requirements.
 
 ## Build from source

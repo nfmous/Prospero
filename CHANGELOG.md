@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.2 — Unreleased
+
+### Update recovery
+
+- Before replacing an installed executable, the updater preserves the original under `backups/v<version>/Prospero.exe` beside the installation. Manual installs over an existing copy also preserve it. If an older install lacks version metadata, the installer uses `backups/legacy/Prospero.exe`.
+- Prospero records when a run starts and clears that record on normal exit. If the next launch finds an unfinished run and an older backup, it asks whether to run the backup for that session.
+- A fallback session leaves the installed executable untouched and continues checking for a newer release against the installed version. For older backups, a small recovery helper handles those checks. When a new update is approved, it closes the fallback session and updates the installed executable.
+- The fallback session uses the same settings and trade data as the installed app. It does not redirect the `poetrade:` handler to the backup copy.
+- The first automatic upgrade from a version without backup support cannot save that older executable. To seed a backup for this first upgrade, run the 0.4.2 installer over the existing installation; later automatic updates create versioned backups.
+
+
 ## 0.4.1 — 2026-12-01
 
 - Fixed a startup crash in 0.4.0 caused by the trade toast window's custom Windows paint callback. The toast now uses a layered bitmap with transparent pixels and no window subclass callback.

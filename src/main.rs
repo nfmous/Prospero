@@ -21,7 +21,9 @@ const UPDATE_REPO:&str=match option_env!("PROSPERO_GITHUB_REPO"){Some(repo)=>rep
 mod installer;
 mod shopping;
 mod hotkey;
+mod recovery;
 mod trade_toast;
+mod versioned_backup;
 mod trade_protocol;
 mod fetch_budget;
 mod fetch_gate;
@@ -69,9 +71,9 @@ fn ensure_updater() {
         // The previous updater can still be closing when an updated Prospero restarts.
         std::thread::spawn(move || {for _ in 0..10 {std::thread::sleep(Duration::from_secs(2));if fs::write(&path,EMBEDDED_UPDATER).is_ok(){break}}});
     }
-    if !UPDATE_REPO.is_empty(){let config=app_dir().join("updater.json");let content=serde_json::json!({"github_repo":UPDATE_REPO}).to_string();let _=fs::write(config,content);}
+    if !UPDATE_REPO.is_empty(){let config=app_dir().join("updater.json");let content=serde_json::json!({"github_repo":UPDATE_REPO,"version":env!("CARGO_PKG_VERSION")}).to_string();let _=fs::write(config,content);}
 }
-fn user_storage()->Option<PathBuf>{if app_dir().join(".prospero-installed").exists(){env::var_os("LOCALAPPDATA").map(|base|PathBuf::from(base).join("Prospero"))}else{None}}
+fn user_storage()->Option<PathBuf>{if let Some(path)=env::var_os("PROSPERO_FALLBACK_STORAGE"){return Some(PathBuf::from(path))}if app_dir().join(".prospero-installed").exists(){env::var_os("LOCALAPPDATA").map(|base|PathBuf::from(base).join("Prospero"))}else{None}}
 fn data_dir()->PathBuf {user_storage().map(|base|base.join("data")).unwrap_or_else(||app_dir().join("data"))}
 fn profile_dir()->PathBuf {data_dir().join("WebView2")}
 fn exchange_dir()->PathBuf {data_dir().join("Exchange")}
@@ -1834,29 +1836,38 @@ fn main() {
         let Some(url)=protocol_trade_url(&arg) else{return};
         if let Err(error)=queue_external_link(&url){eprintln!("Could not queue trade link: {error}");return}
     }
+    if recovery::run_helper_if_requested(){return}
+    let fallback_run=recovery::fallback_args();
+    let helper_child=env::var_os("PROSPERO_FALLBACK_CHILD").is_some();
     if installer::handle_launch(){return}
-    let _instance_mutex=unsafe{CreateMutexW(None,false,w!("Local\\ProsperoTradeCompanion"))}.expect("Prospero instance mutex");
+    let mutex_name=if cfg!(debug_assertions){w!("Local\\ProsperoTradeCompanionDev")}else{w!("Local\\ProsperoTradeCompanion")};
+    let _instance_mutex=unsafe{CreateMutexW(None,false,mutex_name)}.expect("Prospero instance mutex");
     if unsafe{GetLastError()}==ERROR_ALREADY_EXISTS{
         if let Ok(hwnd)=unsafe{FindWindowW(None,w!("Prospero"))}{
             unsafe{ShowWindow(hwnd,SW_RESTORE);let _=SetForegroundWindow(hwnd);}
         }
         return
     }
+    let current_exe=env::current_exe().expect("Prospero executable path");
+    if fallback_run.is_none()&&!helper_child&&recovery::offer_fallback(&current_exe,env!("CARGO_PKG_VERSION")){return}
+    let crash_guard=if fallback_run.is_none()&&!helper_child{recovery::CrashGuard::start(&current_exe,env!("CARGO_PKG_VERSION")).map_err(|error|eprintln!("Crash recovery unavailable: {error}")).ok()}else{None};
     ensure_updater();
     prepare_portable_storage();
-    if !cfg!(debug_assertions){if let Ok(exe)=env::current_exe(){if let Err(error)=trade_protocol::register(&exe){eprintln!("Could not register poetrade protocol: {error}");}}}
+    if !cfg!(debug_assertions)&&fallback_run.is_none()&&!helper_child{if let Err(error)=trade_protocol::register(&current_exe){eprintln!("Could not register poetrade protocol: {error}");}}
     let update_signal=data_dir().join(format!(".update-exit-{}",std::process::id()));
     let _=fs::remove_file(&update_signal);
     if let Ok(exe)=env::current_exe(){
         let updater=exe.with_file_name("updater.exe");
-        if updater.is_file() && exe.with_file_name("updater.json").is_file(){
+        if !helper_child&&updater.is_file() && exe.with_file_name("updater.json").is_file(){
             let signal=update_signal.clone();
+            let target=fallback_run.as_ref().map(|fallback|fallback.target.clone()).unwrap_or_else(||exe.clone());
+            let target_version=fallback_run.as_ref().map(|fallback|fallback.target_version.clone()).unwrap_or_else(||env!("CARGO_PKG_VERSION").to_string());
             std::thread::spawn(move || {
                 let mut previous:Option<std::process::Child>=None;
                 loop {
                     let ready=previous.as_mut().is_none_or(|child|child.try_wait().map(|exit|exit.is_some()).unwrap_or(false));
                     if ready {
-                        previous=std::process::Command::new(&updater).arg("--pid").arg(std::process::id().to_string()).arg("--exe").arg(&exe).arg("--version").arg(env!("CARGO_PKG_VERSION")).arg("--signal").arg(&signal).spawn().ok();
+                        previous=std::process::Command::new(&updater).arg("--pid").arg(std::process::id().to_string()).arg("--exe").arg(&target).arg("--version").arg(&target_version).arg("--signal").arg(&signal).spawn().ok();
                     }
                     std::thread::sleep(Duration::from_secs(3600));
                 }
@@ -1882,7 +1893,7 @@ fn main() {
     app.update_session_settings();
     let mut tray=create_tray(&app.window,event_loop.create_proxy()).map_err(|error|eprintln!("System tray unavailable: {error}")).ok();
     app.maybe_refresh_rates();
-    event_loop.run(move |event,_,flow| { match event {
+    event_loop.run(move |event,_,flow| {let _=&crash_guard; match event {
         Event::UserEvent(Command::TrayExit)=>{tray.take();*flow=ControlFlow::Exit;return;},
         Event::UserEvent(Command::WindowClose)=>{if app.close_to_tray&&tray.is_some(){app.hide_to_tray();}else{tray.take();*flow=ControlFlow::Exit;return;}},
         Event::UserEvent(Command::SetHotkey(value))=>{

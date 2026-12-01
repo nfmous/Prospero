@@ -10,7 +10,7 @@ enum InstallEvent {Browse,Install(Choices),Installed(Result<PathBuf,String>)}
 fn wide(value:&str)->Vec<u16>{value.encode_utf16().chain(Some(0)).collect()}
 fn alert(message:&str){let title=wide("Prospero installer");let message=wide(message);unsafe{MessageBoxW(None,PCWSTR(message.as_ptr()),PCWSTR(title.as_ptr()),MB_OK|MB_ICONERROR);}}
 fn running_prospero()->Result<Vec<(u32,PathBuf)>,String>{
-    let script="Get-CimInstance Win32_Process -Filter \"Name = 'Prospero.exe'\" | ForEach-Object { if ($_.ExecutablePath) { [Console]::WriteLine([string]$_.ProcessId + '|' + $_.ExecutablePath) } }";
+    let script="Get-CimInstance Win32_Process -Filter \"Name = 'Prospero.exe'\" | ForEach-Object { if ($_.ExecutablePath -and $_.CommandLine -notmatch '--fallback-helper') { [Console]::WriteLine([string]$_.ProcessId + '|' + $_.ExecutablePath) } }";
     let output=Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",script]).output().map_err(|e|format!("Check running Prospero: {e}"))?;
     if !output.status.success(){return Err("Could not check whether Prospero is running".into())}
     Ok(String::from_utf8_lossy(&output.stdout).lines().filter_map(|line|{
@@ -104,12 +104,17 @@ fn worker(payload:&str)->Result<(),String>{
     if source.parent()==Some(folder.as_path()){return Err("Prospero is already running from this folder".into())}
     fs::create_dir_all(&folder).map_err(|e|format!("Create install folder: {e}"))?;
     let target=folder.join("Prospero.exe");
+    if target.is_file(){
+        let prior=fs::read(folder.join("updater.json")).ok().and_then(|bytes|serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+        let version=prior.as_ref().and_then(|value|value.get("version")).and_then(|value|value.as_str());
+        super::versioned_backup::preserve(&target,version)?;
+    }
     fs::copy(&source,&target).map_err(|e|format!("Copy Prospero: {e}"))?;
     let user_data=PathBuf::from(data["localappdata"].as_str().ok_or("Missing local app data")?).join("Prospero");
     super::copy_legacy_directory(&source.parent().unwrap().join("data"),&user_data.join("data"));
     super::copy_legacy_directory(&source.parent().unwrap().join("sounds"),&user_data.join("sounds"));
     if !super::EMBEDDED_UPDATER.is_empty(){fs::write(folder.join("updater.exe"),super::EMBEDDED_UPDATER).map_err(|e|e.to_string())?;}
-    if !super::UPDATE_REPO.is_empty(){fs::write(folder.join("updater.json"),serde_json::json!({"github_repo":super::UPDATE_REPO}).to_string()).map_err(|e|e.to_string())?;}
+    if !super::UPDATE_REPO.is_empty(){fs::write(folder.join("updater.json"),serde_json::json!({"github_repo":super::UPDATE_REPO,"version":env!("CARGO_PKG_VERSION")}).to_string()).map_err(|e|e.to_string())?;}
     fs::write(folder.join(".prospero-installed"),b"1").map_err(|e|e.to_string())?;
     let appdata=PathBuf::from(data["appdata"].as_str().ok_or("Missing user profile")?);
     if data["start_menu"].as_bool()==Some(true){make_shortcut(&target,&appdata.join(r"Microsoft\Windows\Start Menu\Programs\Prospero.lnk"),"")?;}
@@ -120,6 +125,7 @@ pub fn handle_launch()->bool {
     let args:Vec<String>=env::args().collect();
     if args.get(1).map(String::as_str)==Some("--install-worker") {let result=args.get(2).ok_or_else(||"Missing install settings".to_string()).and_then(|p|worker(p));if let Some(payload)=args.get(2){if let Ok(bytes)=base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload){if let Ok(data)=serde_json::from_slice::<serde_json::Value>(&bytes){if let Some(receipt)=data["receipt"].as_str(){let content=match &result{Ok(())=>"ok".to_string(),Err(e)=>format!("error:{e}")};let _=fs::write(receipt,content);}}}}if let Err(e)=result{alert(&e)}return true}
     if args.get(1).map(String::as_str)==Some("--startup-delay") {std::thread::sleep(std::time::Duration::from_secs(15));return false}
+    if args.get(1).map(String::as_str)==Some("--fallback-run") {return false}
     if cfg!(debug_assertions) && args.get(1).map(String::as_str)!=Some("--installer-preview"){return false}
     let Ok(exe)=env::current_exe() else{return false};
     if exe.with_file_name(".prospero-installed").exists() || exe.parent()==Some(default_folder().as_path()){return false}
