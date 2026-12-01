@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1 — 2026-12-01
+
+- Fixed a startup crash in 0.4.0 caused by the trade toast window's custom Windows paint callback. The toast now uses a layered bitmap with transparent pixels and no window subclass callback.
+- The app starts normally with the trade overlay enabled. Trade messages remain centered over the foreground Path of Exile window and disappear after four seconds.
+
+
 ## 0.4.0 — 2026-12-01
 
 ### Update detection
