@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.0 — 2026-12-02
+
+### Shopping lists in the release build
+
+- Enabled Shopping for all users. Import an active Path of Building or Path of Building 2 item set from a code, XML file, or `pobb.in` link, or add an official trade link manually. Shopping lists remain local and separate by game.
+- Each PoB import now appears in its own raised, rounded folder. Folders start collapsed, show the item count and number needing modifier selection, and retain their open state while the list updates. The league control and item rows live inside the folder.
+- Reworked item rows into compact tiles with item art, slot, name, and a short status. Items needing review have a red tile and **[Modifiers needed to be selected]**. Click a tile to choose its trade modifiers; Ctrl+click opens a search for just its base without changing the saved choices. Compact actions still open the saved search, mark the item acquired, edit its link, or remove it.
+- The modifier picker shows item art and available PoB core stats, including armour, evasion, energy shield, damage, attack speed, quality, and sockets. It separates implicit, explicit, crafted, fractured, and enchantment modifiers, and hides PoB type tags from their displayed text. Item art for PoE1 bases and uniques comes from a refreshable RePoE export; an initial tile appears where art is unavailable.
+
+### Trade modifier matching
+
+- Match PoB modifier text against the official PoE trade stats templates. Only `#` slots are treated as values, while fixed numbers in a stat's wording stay literal. Read all returned stat groups, including enchantments, and prefer the item's recorded modifier group when several groups share the same text.
+- Added a generated PoE1 alias table from RePoE translations for item wording that differs from trade filter wording. Aliases are checked against the currently returned trade stat IDs before use; ambiguous same-group aliases are excluded. PoE2 uses the official trade stats response.
+- Ignore PoB item metadata such as defence values, catalyst labels, influence flags, and base percentile lines when building the modifier list. Preserve core stat lines separately for the item view.
+- Automatically generated searches still start with up to four matching modifiers. Users can now select up to 20 modifiers themselves. The former four-filter limit incorrectly marked later selections, often crafted modifiers, as unmatched. Regression checks cover crafted Ignite and combined Fire and Chaos Resistance filters.
+- For negative or multi-value modifiers where a single numeric threshold would be ambiguous, Shopping includes the matching trade stat without an inferred bound. Review generated filters on the official trade site before buying.
+
+The release remains a single `Prospero.exe` with the updater embedded. Browser-extension development features remain unavailable in release builds.
+
 ## 0.4.3 — 2026-12-02
 
 ### Settings and trade toasts

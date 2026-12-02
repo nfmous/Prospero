@@ -1,4 +1,4 @@
-use std::{collections::HashMap,io::{Read,Write},time::Duration};
+use std::{collections::HashMap,io::{Read,Write},sync::{Mutex,OnceLock},time::{Duration,Instant}};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD,Engine};
 use flate2::{read::{GzDecoder,ZlibDecoder},write::GzEncoder,Compression};
 use serde_json::{json,Value};
@@ -42,15 +42,38 @@ fn item_details(raw:&str)->Option<(String,String,String,Vec<String>)>{
     let mods=clean_mods(lines.iter().skip(if base==name{2}else{3}).copied());
     Some((rarity.into(),title,base,mods))
 }
+fn core_stat(line:&str)->bool{
+    ["Armour:","Evasion:","Energy Shield:","Ward:","Block:","Physical Damage:","Elemental Damage:","Chaos Damage:","Critical Strike Chance:","Attacks per Second:","Weapon Range:","Quality:","Sockets:","Requires "].iter().any(|prefix|line.starts_with(prefix))
+}
+fn item_core_stats(raw:&str)->Vec<String>{
+    raw.lines().map(str::trim).filter(|line|core_stat(line)).take(12).map(str::to_string).collect()
+}
+fn item_icon(game:&str,title:&str,base:&str)->Option<String>{
+    if game!="poe1"{return None}
+    static ICONS:OnceLock<Value>=OnceLock::new();
+    let icons=ICONS.get_or_init(||serde_json::from_str(include_str!("shopping_icons_poe1.json")).unwrap_or(Value::Null));
+    let path=icons["unique"][title].as_str().or_else(||icons["base"][base].as_str())?;
+    Some(format!("https://web.poecdn.com/image/{path}?scale=1"))
+}
+pub fn enrich_item_view(item:&mut Value){
+    if item.get("icon").and_then(Value::as_str).is_none(){
+        if let (Some(game),Some(title),Some(base))=(item["game"].as_str(),item["title"].as_str(),item["base"].as_str()){
+            if let Some(icon)=item_icon(game,title,base){item["icon"]=json!(icon);}
+        }
+    }
+}
 fn clean_mods<'a>(lines:impl IntoIterator<Item=&'a str>)->Vec<String>{
     let mut result:Vec<String>=Vec::new();
     for line in lines {
         let line=line.trim();
-        if line.is_empty() || ["Unique ID:","LevelReq:","Item Level:","Quality:","Sockets:","Level:","Implicits:","Requires ","Corrupted","Mirrored","Variant:","--------"].iter().any(|prefix|line.starts_with(prefix)){continue}
+        if is_item_metadata(line){continue}
         if line.chars().next().is_some_and(char::is_lowercase) && !result.is_empty(){result.last_mut().unwrap().push(' ');result.last_mut().unwrap().push_str(line);}
         else if result.len()<30{result.push(line.to_string());}
     }
     result
+}
+fn is_item_metadata(line:&str)->bool{
+    line.is_empty() || ["Unique ID:","LevelReq:","Item Level:","Quality:","Sockets:","Level:","Implicits:","Requires ","Corrupted","Mirrored","Variant:","--------","Evasion:","Energy Shield:","Armour:","Ward:","Block:","Physical Damage:","Elemental Damage:","Chaos Damage:","Critical Strike Chance:","Attacks per Second:","Weapon Range:","Catalyst:","CatalystQuality:","Searing Exarch Item","Eater of Worlds Item","Fractured Item","Synthesised Item","Shaper Item","Elder Item","Crusader Item","Redeemer Item","Hunter Item","Warlord Item"].iter().any(|prefix|line.starts_with(prefix)) || line.contains("BasePercentile:")
 }
 fn item_mod_groups(raw:&str)->Vec<String>{
     let mut groups=Vec::new();let mut implicits=0usize;
@@ -58,9 +81,9 @@ fn item_mod_groups(raw:&str)->Vec<String>{
     let skip=if lines.first().is_some_and(|line|line.starts_with("Rarity: ")){if lines.get(1)==lines.get(2){2}else{3}}else{0};
     for line in lines.into_iter().skip(skip){
         if let Some(count)=line.strip_prefix("Implicits:"){implicits=count.trim().parse().unwrap_or(0);continue}
-        if line.is_empty() || ["Unique ID:","LevelReq:","Item Level:","Quality:","Sockets:","Level:","Requires ","Corrupted","Mirrored","Variant:","--------"].iter().any(|prefix|line.starts_with(prefix)){continue}
+        if is_item_metadata(line){continue}
         if line.chars().next().is_some_and(char::is_lowercase)&&!groups.is_empty(){continue}
-        let group=if line.starts_with("{crafted}"){"crafted"}else if line.starts_with("{fractured}"){"fractured"}else if implicits>0{"implicit"}else{"explicit"};
+        let group=if line.starts_with("{crafted}"){"crafted"}else if line.starts_with("{fractured}"){"fractured"}else if line.starts_with("{enchant}"){"enchant"}else if implicits>0{"implicit"}else{"explicit"};
         groups.push(group.into());if implicits>0{implicits-=1}
         if groups.len()>=30{break}
     }
@@ -69,17 +92,31 @@ fn item_mod_groups(raw:&str)->Vec<String>{
 pub fn normalize_item_mods(item:&mut Value){
     let Some(old)=item.get("mods").and_then(Value::as_array) else{return};
     let old:Vec<String>=old.iter().filter_map(Value::as_str).map(str::to_string).collect();
+    if item.get("core_stats").and_then(Value::as_array).is_none(){item["core_stats"]=json!(item_core_stats(&old.join("\n")));}
     let cleaned=clean_mods(old.iter().map(String::as_str));
     if old!=cleaned {item["mods"]=json!(cleaned);item["mod_groups"]=json!([]);item["selected_mods"]=json!([]);item["reviewed"]=json!(false);}
+    enrich_item_view(item);
 }
 fn trade_stats(game:&str)->Vec<(String,String)>{
+    static CACHE:OnceLock<Mutex<HashMap<String,(Instant,Vec<(String,String)>)>>>=OnceLock::new();
+    let cache=CACHE.get_or_init(||Mutex::new(HashMap::new()));
+    if let Ok(cache)=cache.lock(){if let Some((when,stats))=cache.get(game){if when.elapsed()<Duration::from_secs(3600){return stats.clone()}}}
     let endpoint=if game=="poe2"{"https://www.pathofexile.com/api/trade2/data/stats"}else{"https://www.pathofexile.com/api/trade/data/stats"};
     let Ok(client)=reqwest::blocking::Client::builder().user_agent("Prospero/1.0 (Path of Exile trade search)").timeout(Duration::from_secs(15)).build() else{return Vec::new()};
     let Ok(response)=client.get(endpoint).send().and_then(|response|response.error_for_status()) else{return Vec::new()};
     let Ok(data)=response.json::<Value>() else{return Vec::new()};
-    data.get("result").and_then(Value::as_array).into_iter().flatten().filter(|group|matches!(group.get("label").and_then(Value::as_str),Some("Explicit"|"Implicit"|"Pseudo"|"Crafted"|"Fractured")))
+    let mut stats:Vec<(String,String)>=data.get("result").and_then(Value::as_array).into_iter().flatten()
         .flat_map(|group|group.get("entries").and_then(Value::as_array).into_iter().flatten())
-        .filter_map(|entry|Some((entry.get("text")?.as_str()?.to_string(),entry.get("id")?.as_str()?.to_string()))).collect()
+        .filter(|entry|entry.get("option").is_none())
+        .filter_map(|entry|Some((entry.get("text")?.as_str()?.to_string(),entry.get("id")?.as_str()?.to_string()))).collect();
+    if game!="poe2"{
+        let ids:std::collections::HashSet<&str>=stats.iter().map(|(_,id)|id.as_str()).collect();
+        let aliases:Vec<(String,String)>=serde_json::from_str(include_str!("trade_stat_aliases_poe1.json")).unwrap_or_default();
+        let aliases:Vec<_>=aliases.into_iter().filter(|(_,id)|ids.contains(id.as_str())).collect();
+        stats.extend(aliases);
+    }
+    if let Ok(mut cache)=cache.lock(){cache.insert(game.into(),(Instant::now(),stats.clone()));}
+    stats
 }
 pub fn current_league(game:&str)->Result<String,String>{
     let endpoint=if game=="poe2"{"https://www.pathofexile.com/api/trade2/data/leagues"}else{"https://www.pathofexile.com/api/trade/data/leagues"};
@@ -118,16 +155,62 @@ fn stat_pattern(line:&str)->Option<(String,f64)>{
     if normalized=="#%reducedchargesperuse" {normalized="#%reducedflaskchargesused".into();}
     Some((normalized,(value*0.8*10.0).floor()/10.0))
 }
+fn stat_line(line:&str)->Option<String>{
+    let mut line=line.trim();
+    while line.starts_with('{'){let end=line.find('}')?;line=line[end+1..].trim_start();}
+    let line=line.split('{').next()?.trim();
+    let mut normalized:String=line.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase).collect();
+    if normalized.ends_with("reducedchargesperuse") {normalized=normalized.replace("reducedchargesperuse","reducedflaskchargesused");}
+    Some(normalized)
+}
+fn tagged_mod_group(line:&str)->Option<&'static str>{
+    let line=line.trim_start();
+    if line.starts_with("{crafted}"){Some("crafted")}
+    else if line.starts_with("{fractured}"){Some("fractured")}
+    else if line.starts_with("{enchant}"){Some("enchant")}
+    else{None}
+}
+fn template_value(line:&str,template:&str)->Option<f64>{
+    let line=stat_line(line)?;
+    let template:String=template.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase).collect();
+    let mut source=line.chars().peekable();
+    let mut first=None;
+    let mut slots=0;
+    for character in template.chars(){
+        if character!='#'{if source.next()!=Some(character){return None}continue}
+        slots+=1;
+        let mut value=String::new();
+        if source.peek().is_some_and(|c|*c=='+'||*c=='-'){value.push(source.next()?);}
+        while source.peek().is_some_and(|c|c.is_ascii_digit()||*c=='.'||*c==','){
+            let next=source.next()?;if next!=','{value.push(next)}
+        }
+        if !value.chars().any(|c|c.is_ascii_digit()){return None}
+        let parsed=value.parse::<f64>().ok()?;
+        if !parsed.is_finite()||parsed.abs()>100_000.0{return None}
+        if first.is_none(){first=Some(parsed)}
+    }
+    if source.next().is_some(){return None}
+    let value=first.unwrap_or(0.0);
+    // Trade's numeric filter is a single scalar. A two-number displayed range
+    // cannot safely be reduced to its first number, so retain the stat ID only.
+    Some(if slots==1&&value>0.0{(value*0.8*10.0).floor()/10.0}else{0.0})
+}
 fn matching_stats(line:&str,stats:&[(String,String)])->Vec<(String,f64)>{
-    let Some((pattern,min))=stat_pattern(line) else{return Vec::new()};
-    stats.iter().filter(|(text,_)|text.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase).collect::<String>()==pattern).map(|(_,id)|(id.clone(),min)).collect()
+    stats.iter().filter_map(|(text,id)|template_value(line,text).map(|min|(id.clone(),min))).collect()
 }
 fn match_stat(line:&str,stats:&[(String,String)])->Option<(String,f64)>{
     matching_stats(line,stats).into_iter().next()
 }
-fn search_url(game:&str,league:&str,rarity:&str,name:&str,base:&str,mods:&[String],stats:&[(String,String)])->Result<(String,usize),String>{
+fn search_url(game:&str,league:&str,rarity:&str,name:&str,base:&str,mods:&[String],groups:&[String],stats:&[(String,String)])->Result<(String,usize),String>{
     let mut filters=Vec::new();
-    for line in mods {if let Some((id,min))=match_stat(line,stats){if !filters.iter().any(|v:&Value|v["id"]==id){filters.push(if min>0.0{json!({"id":id,"value":{"min":min}})}else{json!({"id":id})});}if filters.len()==4{break}}}
+    for (index,line) in mods.iter().enumerate(){
+        let candidates=matching_stats(line,stats);
+        let preferred=groups.get(index).map(String::as_str).unwrap_or("explicit");
+        let chosen=candidates.iter().find(|(id,_)|id.starts_with(&format!("{preferred}."))&&!filters.iter().any(|v:&Value|v["id"]==*id))
+            .or_else(||candidates.iter().find(|(id,_)|!filters.iter().any(|v:&Value|v["id"]==*id)));
+        if let Some((id,min))=chosen {filters.push(if *min>0.0{json!({"id":id,"value":{"min":min}})}else{json!({"id":id})});}
+        if filters.len()==4{break}
+    }
     let matched_mods=filters.len();
     let url=search_url_from_filters(game,league,rarity,name,base,&filters)?;
     Ok((url,matched_mods))
@@ -154,9 +237,9 @@ fn selected_filters(item:&Value,selected:&[usize],stats:&[(String,String)])->(Ve
         let candidates=matching_stats(line,stats);
         let pattern=stat_pattern(line).map(|(pattern,_)|pattern);
         let duplicated=pattern.as_ref().is_some_and(|pattern|selected.iter().filter(|other|item["mods"].get(**other).and_then(Value::as_str).and_then(stat_pattern).is_some_and(|(other,_)|other==*pattern)).count()>1);
-        let preferred=item["mod_groups"].get(*index).and_then(Value::as_str).unwrap_or(if duplicated{"implicit"}else{"explicit"});
+        let preferred=item["mod_groups"].get(*index).and_then(Value::as_str).or_else(||tagged_mod_group(line)).unwrap_or(if duplicated{"implicit"}else{"explicit"});
         let chosen=candidates.iter().find(|(id,_)|id.starts_with(&format!("{preferred}."))&&!seen.contains(id)).or_else(||candidates.iter().find(|(id,_)|!seen.contains(id)));
-        if let Some((id,min))=chosen.filter(|_|filters.len()<4){seen.insert(id.clone());filters.push(if *min>0.0{json!({"id":id,"value":{"min":min}})}else{json!({"id":id})});}
+        if let Some((id,min))=chosen {seen.insert(id.clone());filters.push(if *min>0.0{json!({"id":id,"value":{"min":min}})}else{json!({"id":id})});}
         else{unmatched.push(*index)}
     }
     (filters,unmatched)
@@ -174,6 +257,12 @@ pub fn selected_url(item:&Value,selected:&[usize])->Result<(String,usize),Modifi
     if !unmatched.is_empty(){return Err(ModifierSelectionError{message:format!("Only {} of {} selected modifiers match trade filters. Choose supported modifiers.",selected.len()-unmatched.len(),selected.len()),unmatched})}
     let url=search_url_from_filters(game,league,rarity,title,base,&filters).map_err(|message|error(&message))?;
     Ok((url,filters.len()))
+}
+pub fn base_url(item:&Value)->Result<String,String>{
+    let game=item["game"].as_str().filter(|game|matches!(*game,"poe1"|"poe2")).ok_or("Missing game")?;
+    let base=item["base"].as_str().filter(|base|!base.is_empty()).ok_or("Missing item base")?;
+    let league=item["league"].as_str().unwrap_or("Standard");
+    search_url_from_filters(game,league,"RARE","",base,&[])
 }
 pub fn buyout_url(input:&str)->Option<String>{
     let mut url=reqwest::Url::parse(input).ok()?;
@@ -213,9 +302,11 @@ pub fn import(input:&str,league:&str)->Result<(String,Vec<Value>),String>{
         let Some((rarity,title,base,mods))=item_details(raw) else{continue};
         let slot_name=slot.attribute("name").unwrap_or("Item");
         let name=if matches!(rarity.as_str(),"UNIQUE"|"RELIC"){title.as_str()}else{""};
-        let (url,matched_mods)=search_url(game,&league,&rarity,name,&base,&mods,&stats)?;
         let mod_groups=item_mod_groups(raw);
-        result.push(json!({"game":game,"slot":slot_name,"title":title,"base":base,"mods":mods,"mod_groups":mod_groups,"matched_mods":matched_mods,"league":league,"url":url,"acquired":false,"reviewed":false,"selected_mods":[]}));
+        let (url,matched_mods)=search_url(game,&league,&rarity,name,&base,&mods,&mod_groups,&stats)?;
+        let mut item=json!({"game":game,"slot":slot_name,"title":title,"base":base,"mods":mods,"mod_groups":mod_groups,"core_stats":item_core_stats(raw),"matched_mods":matched_mods,"league":league,"url":url,"acquired":false,"reviewed":false,"selected_mods":[]});
+        enrich_item_view(&mut item);
+        result.push(item);
         if result.len()>=100{break}
     }
     if result.is_empty(){return Err("The active PoB item set has no equipped items".into())}
@@ -262,17 +353,17 @@ pub fn regenerate(items:&mut [Value])->usize{
         assert_eq!(mods,["Skills fire an additional Projectile","Gain a random Shrine Buff for 15 seconds when you Blind a non-Blinded Rare or Unique Enemy"]);
         let stats=vec![("Skills fire an additional Projectile".into(),"explicit.stat_1".into()),("Adds # to # Physical Damage".into(),"explicit.stat_2".into())];
         assert_eq!(match_stat(&mods[0],&stats),Some(("explicit.stat_1".into(),0.0)));
-        assert_eq!(match_stat("Adds 43 to 61 Physical Damage",&stats),Some(("explicit.stat_2".into(),34.4)));
+        assert_eq!(match_stat("Adds 43 to 61 Physical Damage",&stats),Some(("explicit.stat_2".into(),0.0)));
         let percent=vec![("#% increased Area of Effect".into(),"explicit.stat_3".into()),("Grants #% increased Area of Effect per #% Quality".into(),"explicit.stat_4".into())];
         assert_eq!(match_stat("15% increased Area of Effect",&percent),Some(("explicit.stat_3".into(),12.0)));
-        assert_eq!(match_stat("Grants 1% increased Area of Effect per 4% Quality",&percent),Some(("explicit.stat_4".into(),0.8)));
+        assert_eq!(match_stat("Grants 1% increased Area of Effect per 4% Quality",&percent),Some(("explicit.stat_4".into(),0.0)));
         let shrine=vec![("Gain a random Shrine Buff for # seconds when you Blind a\nnon-Blinded Rare or Unique Enemy".into(),"explicit.stat_3653779134".into())];
         assert_eq!(match_stat(&mods[1],&shrine),Some(("explicit.stat_3653779134".into(),12.0)));
     }
     #[test] fn search_keeps_both_unique_modifiers(){
         let stats=vec![("Skills fire an additional Projectile".into(),"explicit.stat_74338099".into()),("Gain a random Shrine Buff for # seconds when you Blind a\nnon-Blinded Rare or Unique Enemy".into(),"explicit.stat_3653779134".into())];
         let mods=vec!["Skills fire an additional Projectile".into(),"Gain a random Shrine Buff for 15 seconds when you Blind a non-Blinded Rare or Unique Enemy".into()];
-        let (url,count)=search_url("poe1","Covens","UNIQUE","The Covetous Dark","Eye Gouger",&mods,&stats).unwrap();
+        let (url,count)=search_url("poe1","Covens","UNIQUE","The Covetous Dark","Eye Gouger",&mods,&[],&stats).unwrap();
         assert_eq!(count,2);
         let code=url.rsplit('/').next().unwrap();let bytes=URL_SAFE_NO_PAD.decode(code).unwrap();let mut decoder=GzDecoder::new(bytes.as_slice());let mut query=String::new();decoder.read_to_string(&mut query).unwrap();
         let query:Value=serde_json::from_str(&query).unwrap();let filters=query["stats"][0]["filters"].as_array().unwrap();
@@ -303,5 +394,68 @@ pub fn regenerate(items:&mut [Value])->usize{
         assert_eq!(selected_filters(&flask,&[0],&stats).0[0]["id"],"explicit.stat_644456512");
         let raw="Rarity: RARE\nTest Gloves\nWyvernscale Gauntlets\nImplicits: 1\n30% of Physical Damage Converted to Cold Damage\n35% of Physical Damage Converted to Cold Damage";
         assert_eq!(item_mod_groups(raw),["implicit","explicit"]);
+    }
+    #[test] fn keeps_fixed_numbers_in_trade_stat_text(){
+        assert_eq!(template_value("Every 16 seconds you gain Elemental Overload for 8 seconds","Every 16 seconds you gain Elemental Overload for 8 seconds"),Some(0.0));
+        assert_eq!(template_value("Every 15 seconds you gain Elemental Overload for 8 seconds","Every 16 seconds you gain Elemental Overload for 8 seconds"),None);
+        assert_eq!(template_value("25% chance to Unnerve Enemies for 4 seconds on Hit","#% chance to Unnerve Enemies for 4 seconds on Hit"),Some(20.0));
+        assert_eq!(template_value("-7 to Total Mana Cost","# to Total Mana Cost"),Some(0.0));
+        assert_eq!(template_value("+1,234 to maximum Life","+# to maximum Life"),Some(987.2));
+    }
+    #[test] fn strips_item_metadata_without_losing_group_alignment(){
+        let raw="Rarity: RARE\nTest Armour\nCarnal Armour\nEvasion: 333\nEvasionBasePercentile: 0.939\nImplicits: 1\n{enchant}Grants 1% increased Area of Effect per 4% Quality\n{fractured}+35% to Fire Resistance\nCatalyst: Accelerating\nSearing Exarch Item";
+        let (_,_,_,mods)=item_details(raw).unwrap();
+        assert_eq!(mods.len(),2);
+        assert_eq!(item_mod_groups(raw),["enchant","fractured"]);
+    }
+    #[test] fn repoe_alias_links_local_wording_to_trade_stat(){
+        let aliases:Vec<(String,String)>=serde_json::from_str(include_str!("trade_stat_aliases_poe1.json")).unwrap();
+        assert!(aliases.iter().any(|(text,id)|text=="#% increased Evasion and Energy Shield"&&id=="explicit.stat_1999113824"));
+        assert_eq!(matching_stats("135% increased Evasion and Energy Shield",&aliases).iter().find(|(id,_)|id=="explicit.stat_1999113824"),Some(&(String::from("explicit.stat_1999113824"),108.0)));
+    }
+    #[test] fn selects_crafted_conversion_from_pob_prefix(){
+        let stats=vec![
+            ("#% of Physical Damage Converted to Fire Damage".into(),"explicit.stat_1533563525".into()),
+            ("#% of Physical Damage Converted to Fire Damage".into(),"crafted.stat_1533563525".into()),
+        ];
+        let item=json!({"mods":[" {crafted}25% of Physical Damage Converted to Fire Damage"]});
+        let (filters,unmatched)=selected_filters(&item,&[0],&stats);
+        assert!(unmatched.is_empty());
+        assert_eq!(filters[0]["id"],"crafted.stat_1533563525");
+        assert_eq!(filters[0]["value"]["min"],20.0);
+    }
+    #[test] fn selected_modifiers_can_include_a_fifth_crafted_stat(){
+        let stats=vec![
+            ("#% increased Elemental Damage".into(),"implicit.stat_1".into()),
+            ("+#% to Fire Damage over Time Multiplier".into(),"explicit.stat_2".into()),
+            ("+# to Level of all Cold Spell Skill Gems".into(),"explicit.stat_3".into()),
+            ("#% of Physical Attack Damage Leeched as Mana".into(),"explicit.stat_4".into()),
+            ("#% chance to Ignite".into(),"crafted.stat_1335054179".into()),
+        ];
+        let item=json!({"mods":["30% increased Elemental Damage","+37% to Fire Damage over Time Multiplier","+1 to Level of all Cold Spell Skill Gems","3.01% of Physical Attack Damage Leeched as Mana","{crafted}20% chance to Ignite"],"mod_groups":["implicit","explicit","explicit","explicit","crafted"]});
+        let (filters,unmatched)=selected_filters(&item,&[0,1,2,3,4],&stats);
+        assert!(unmatched.is_empty());assert_eq!(filters.len(),5);assert_eq!(filters[4]["id"],"crafted.stat_1335054179");assert_eq!(filters[4]["value"]["min"],16.0);
+    }
+    #[test] fn matches_crafted_fire_and_chaos_resistance(){
+        let stats=vec![
+            ("+#% to Fire and Chaos Resistances".into(),"explicit.stat_378817135".into()),
+            ("+#% to Fire and Chaos Resistances".into(),"crafted.stat_378817135".into()),
+        ];
+        let item=json!({"mods":["{crafted}+15% to Fire and Chaos Resistances"],"mod_groups":["crafted"]});
+        let (filters,unmatched)=selected_filters(&item,&[0],&stats);
+        assert!(unmatched.is_empty());assert_eq!(filters[0]["id"],"crafted.stat_378817135");assert_eq!(filters[0]["value"]["min"],12.0);
+    }
+    #[test] fn imports_core_stats_and_item_art(){
+        let raw="Rarity: UNIQUE\nHeadhunter\nLeather Belt\nArmour: 123\nQuality: 20\nImplicits: 1\n+40 to maximum Life\n15% increased Strength";
+        assert_eq!(item_core_stats(raw),["Armour: 123","Quality: 20"]);
+        assert_eq!(item_icon("poe1","Headhunter","Leather Belt"),Some("https://web.poecdn.com/image/Art/2DItems/Belts/Headhunter.png?scale=1".into()));
+        assert!(item_icon("poe2","Headhunter","Leather Belt").is_none());
+    }
+    #[test] fn base_search_drops_unique_name_and_modifiers(){
+        let item=json!({"game":"poe1","league":"Standard","title":"Headhunter","base":"Leather Belt"});
+        let url=base_url(&item).unwrap();
+        let code=url.rsplit('/').next().unwrap();let bytes=URL_SAFE_NO_PAD.decode(code).unwrap();let mut decoder=GzDecoder::new(bytes.as_slice());let mut query=String::new();decoder.read_to_string(&mut query).unwrap();
+        let query:Value=serde_json::from_str(&query).unwrap();
+        assert_eq!(query["type"],"Leather Belt");assert!(query.get("name").is_none());assert!(query["stats"][0]["filters"].as_array().unwrap().is_empty());
     }
 }
