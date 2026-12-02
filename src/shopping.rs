@@ -182,7 +182,7 @@ pub fn buyout_url(input:&str)->Option<String>{
     if !matches!(segments.as_slice(),["trade","search",_,_]|["trade2","search","poe2",_,_]){return None}
     let code=segments.last()?;
     let bytes=URL_SAFE_NO_PAD.decode(code.trim_end_matches('=')).ok()?;
-    let mut decoder=GzDecoder::new(bytes.as_slice());
+    let decoder=GzDecoder::new(bytes.as_slice());
     let mut data=Vec::new();
     decoder.take(100_001).read_to_end(&mut data).ok()?;
     if data.len()>100_000{return None}

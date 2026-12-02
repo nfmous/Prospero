@@ -22,7 +22,7 @@ In our five-live-search test, Prospero used **about 65% less CPU** and **roughly
 - **Shopping lists (development builds).** Import a PoB or PoB2 export code, XML file, or `pobb.in` link to create approximate trade searches for the active item set. Mark items acquired, edit links, or add a trade link manually. Shopping lists are saved locally by game. The tab remains visible but disabled in release builds while this feature is unfinished.
 - **Reusable loadouts.** Save all, selected, or checked searches as a named loadout. Give loadouts categories, icons, and colors; open one alongside current sessions or replace them.
 - **Flexible session behavior.** Restore sessions on launch, optionally restart live searches, keep only live searches, and set a global or per-session trade view scale.
-- **Tray support.** Closing sends Prospero to the tray by default. Change **Options → Closing behavior** to **Close program** if you prefer. Hidden trade views are suspended while Prospero is in the tray.
+- **Tray support.** Closing sends Prospero to the tray by default. Turn off **Settings → Close to tray** if you prefer to exit. Hidden trade views are suspended while Prospero is in the tray.
 
 Prospero uses the Microsoft Edge WebView2 runtime for trade pages. It does not require you to keep a separate Chrome, Firefox, or Brave window full of trade tabs open.
 
@@ -66,6 +66,8 @@ pwsh -File .\tools\build_dev.ps1 -Check
 This builds a separate `dev\Prospero.exe` and runs the Rust and embedded JavaScript checks. The dev app uses its own `dev\data` and `dev\sounds`, so testing does not change an installed copy or the release build. Omit `-Check` for a faster rebuild. Run `pwsh -File .\live.ps1` to rebuild and restart the dev app when Rust source files change.
 
 The dev build also appends trade-result, request, and live-stream events to `dev\data\trade-trace.jsonl`. Each event includes UTC time, trade window, and live or standard source. Request events include status, duration, and available rate-limit headers; stream events show connections, errors, closes, and message sizes. To compare windows minute by minute, run `node .\tools\analyze_trade_trace.js`. This trace stays local under the Git-ignored `dev` folder and grows as searches run.
+
+Development builds also write panic backtraces, abnormal-exit markers, and selected UI events to `dev\data\diagnostics\prospero.log`. This diagnostic code is absent from release builds. To capture an intermittent `ctfmon.exe` unhandled exception while reproducing it, run `pwsh -File .\tools\capture_ctfmon_dev.ps1` in a separate terminal. Pass `-ProcessName Prospero.exe` to capture a native Prospero exception instead. The script obtains Microsoft's signed ProcDump if needed and waits for one exception, writing a small triage dump and monitor log under `dev\data\diagnostics`. Press Ctrl+C to stop monitoring. The dump may contain process memory; keep it local and review it before sharing. This optional monitor is never started or bundled by the release app.
 
 The workflow for changes is **build and test locally → review the diff → request consent to commit → request consent to push or publish a release**. The dev build and its data are ignored by Git.
 

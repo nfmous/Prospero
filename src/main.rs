@@ -23,14 +23,18 @@ mod shopping;
 mod hotkey;
 mod recovery;
 mod trade_toast;
+mod toast_settings;
+mod settings_window;
+mod window_state;
 mod versioned_backup;
 mod trade_protocol;
 mod fetch_budget;
 mod fetch_gate;
 #[cfg(debug_assertions)] mod dev_trace;
+#[cfg(debug_assertions)] mod dev_diagnostics;
 
 #[derive(Clone, Debug)]
-enum Command { ImportPob(String,String), ShoppingImported(Result<(String,Vec<serde_json::Value>),String>), ShoppingAction(String), ShoppingDialog(bool), ShoppingLeague(String,Result<String,String>), RefreshShopping, ShoppingRefreshed(Vec<serde_json::Value>,usize), SignInUrl(usize,String), SwitchGame(String), DefaultGame(String), StartupLoadout(Option<u64>), SetHotkey(String), SetDeepSearchPages(u8), HotkeyTravel, HotkeySeller, HotkeyRefresh, RefreshSearch(usize), TradeStatus(usize,String), Teleported(usize,String), ExtensionInvite(String), ExternalLinks, FetchQueue(usize,u64), FetchRetry(u64), ShellReady, TrayOpen, TrayHide, TrayExit, WindowDrag, WindowResize(ResizeDirection), WindowMinimize, WindowMaximize, WindowClose, CloseBehavior(bool), AlwaysOnTop(bool), ShortcutKey(u8), #[cfg(debug_assertions)] Trace(usize,String), TradeReady(usize), ControlHeld(bool), SidebarWidth(u32,bool), SidebarCollapse(bool), SessionZoom(usize,Option<f64>), DefaultZoom(f64), ZoomStep(usize,i32), Add, AddUrl(String), Toggle(usize), Focus(usize), Travel(usize), TravelSeller(usize), Navigate(usize,String), Restore, Close(usize), CloseQueued(usize), CloseAll, Reload(usize), Title(usize, String), Rename(usize,String), Icon(usize, String), Url(usize, String), League(usize, String), Live(usize, bool), Lowest(usize,String), Ping(usize, String), Ack(usize), Menu(usize), Color(usize, String), Sound(usize, String), Preview(usize, String), Favorite(String), SoundDisabled(usize, bool), PulseDisabled(usize, bool), PulseLength(usize, String), NotificationMode(Option<usize>,String), NotificationCooldown(Option<usize>,u64), Threshold(usize,String), AutoTravel(usize,bool), Retention(u64), SessionSetting(String,bool), SaveLoadout(String), LoadLoadout(u64,bool), DeleteLoadout(u64), Rates(Result<RateSnapshot,String>) }
+enum Command { ImportPob(String,String), ShoppingImported(Result<(String,Vec<serde_json::Value>),String>), ShoppingAction(String), ShoppingDialog(bool), ShoppingLeague(String,Result<String,String>), RefreshShopping, ShoppingRefreshed(Vec<serde_json::Value>,usize), SignInUrl(usize,String), SwitchGame(String), DefaultGame(String), StartupLoadout(Option<u64>), SetHotkey(String), SetDeepSearchPages(u8), HotkeyTravel, HotkeySeller, HotkeyRefresh, RefreshSearch(usize), TradeStatus(usize,String), Teleported(usize,String), ExtensionInvite(String), ExternalLinks, FetchQueue(usize,u64), FetchRetry(u64), ShellReady, TrayOpen, TrayHide, TrayExit, WindowDrag, WindowResize(ResizeDirection), WindowMinimize, WindowMaximize, WindowClose, CloseBehavior(bool), AlwaysOnTop(bool), ShortcutKey(u8), #[cfg(debug_assertions)] Trace(usize,String), TradeReady(usize), ControlHeld(bool), SidebarWidth(u32,bool), SidebarCollapse(bool), SessionZoom(usize,Option<f64>), DefaultZoom(f64), ZoomStep(usize,i32), Add, AddUrl(String), Toggle(usize), Focus(usize), Travel(usize), TravelSeller(usize), Navigate(usize,String), Restore, Close(usize), CloseQueued(usize), CloseAll, Reload(usize), Title(usize, String), Rename(usize,String), Icon(usize, String), Url(usize, String), League(usize, String), Live(usize, bool), Lowest(usize,String), Ping(usize, String), Ack(usize), Menu(usize), Color(usize, String), Sound(usize, String), Preview(usize, String), Favorite(String), SoundDisabled(usize, bool), PulseDisabled(usize, bool), PulseLength(usize, String), NotificationMode(Option<usize>,String), NotificationCooldown(Option<usize>,u64), Threshold(usize,String), AutoTravel(usize,bool), Retention(u64), SessionSetting(String,bool), SaveLoadout(String), LoadLoadout(u64,bool), DeleteLoadout(u64), Rates(Result<RateSnapshot,String>), OpenSettings, SettingsAction(String), SettingsExtension, ToastSettings(toast_settings::ToastSettings), ToastSoundPreview(String) }
 
 struct Session { id: usize, title: String, custom_title:bool, url:String, retained_live:bool, icon: Option<String>, league: Option<String>, live: bool, pinging: bool, pulse_started:Option<Instant>, latest_price: Option<String>, lowest_price: Option<String>, lowest_by_currency: HashMap<String,(f64,String)>, color: String, sound: String, sound_disabled: bool, pulse_disabled: bool, pulse_length: Option<Duration>, pulse_deadline: Option<Instant>, last_ping:Option<Instant>, last_notification:Option<Instant>, unread:u32, notification_mode:Option<String>, notification_cooldown:Option<u64>, threshold:Option<String>, auto_travel:bool, last_auto_row:Option<String>, last_auto_at:Option<Instant>, travel_limit:Option<(f64,String)>, travel_seller:bool, zoom_override:Option<f64>, visible_state:Option<bool>, ready:bool, travel_pending:bool, view: WebView }
 
@@ -39,7 +43,7 @@ struct PendingSession {queue_id:usize,url:String,title:Option<String>,retained_l
 #[derive(Clone, Debug)]
 struct RateSnapshot { hour: u64, default_league: String, by_league: HashMap<String,HashMap<String,f64>> }
 
-struct App { sign_in_url:Option<(usize,String)>, active_game:String, default_game:String, startup_loadout:Option<u64>, travel_hotkey:String, deep_search_pages:u8, last_travel_seller:Option<String>, hotkey_error:Option<String>, inactive_state:serde_json::Value, fetch_budget:fetch_budget::FetchBudget, window: Window, shell: WebView, context: WebContext, sessions: Vec<Session>, pending_sessions:VecDeque<PendingSession>, session_starts:VecDeque<Instant>, loadouts:Vec<serde_json::Value>, shopping:Vec<serde_json::Value>, shopping_dialog_open:bool, favorites: BTreeSet<String>, used_sounds:BTreeSet<String>, expanded: Option<usize>, next_id: usize, next_queue_id:usize, creation_count:usize, sidebar_width:u32, sidebar_collapsed:bool, default_zoom:f64, proxy: EventLoopProxy<Command>, #[cfg(debug_assertions)] trace_sender:Option<std::sync::mpsc::Sender<String>>, rates: Option<RateSnapshot>, retention_hours:u64, keep_sessions:bool, restart_live:bool, only_live:bool, teleport_anyway:bool, close_to_tray:bool, always_on_top:bool, gate_open:bool, gate_step:usize, gate_started:Option<Instant>, notification_mode:String, notification_cooldown:u64, restoring:bool, tray_hidden:bool, next_rate_refresh: Instant, rate_fetching: bool }
+struct App { sign_in_url:Option<(usize,String)>, active_game:String, default_game:String, startup_loadout:Option<u64>, travel_hotkey:String, deep_search_pages:u8, last_travel_seller:Option<String>, hotkey_error:Option<String>, inactive_state:serde_json::Value, fetch_budget:fetch_budget::FetchBudget, window: Window, shell: WebView, context: WebContext, sessions: Vec<Session>, pending_sessions:VecDeque<PendingSession>, session_starts:VecDeque<Instant>, loadouts:Vec<serde_json::Value>, shopping:Vec<serde_json::Value>, shopping_dialog_open:bool, favorites: BTreeSet<String>, used_sounds:BTreeSet<String>, expanded: Option<usize>, next_id: usize, next_queue_id:usize, creation_count:usize, sidebar_width:u32, sidebar_collapsed:bool, default_zoom:f64, proxy: EventLoopProxy<Command>, #[cfg(debug_assertions)] trace_sender:Option<std::sync::mpsc::Sender<String>>, rates: Option<RateSnapshot>, retention_hours:u64, keep_sessions:bool, restart_live:bool, only_live:bool, teleport_anyway:bool, close_to_tray:bool, always_on_top:bool, gate_open:bool, gate_step:usize, gate_started:Option<Instant>, notification_mode:String, notification_cooldown:u64, toast_settings:toast_settings::ToastSettings, restoring:bool, tray_hidden:bool, next_rate_refresh: Instant, rate_fetching: bool }
 
 const ZOOM_STEPS:[f64;11]=[0.5,0.67,0.75,0.8,0.9,1.0,1.1,1.25,1.5,1.75,2.0];
 fn valid_zoom(value:f64)->bool {value.is_finite()&&value>=0.5&&value<=2.0}
@@ -693,7 +697,9 @@ fn trade_script(id: usize) -> String {
         let lastTravelSeller=null;
         let travelCleanup=null;
         const unavailableText=text=>/no longer available|item (?:is )?unavailable|item (?:does not|doesn't) exist|already sold/i.test(text||'');
-        const travelStatus=message=>{{let node=document.getElementById('prospero-status');if(!node){{node=document.createElement('div');node.id='prospero-status';document.body.appendChild(node)}}node.textContent=message;clearTimeout(node.hideTimer);node.hideTimer=setTimeout(()=>node.remove(),3500);window.ipc.postMessage('trade-status:{id}:'+message)}};
+        let toastsEnabled=true;
+        window.addEventListener('message',event=>{{if(typeof event.data?.prosperoToastsEnabled==='boolean'){{toastsEnabled=event.data.prosperoToastsEnabled;if(!toastsEnabled)document.getElementById('prospero-status')?.remove()}}}});
+        const travelStatus=message=>{{if(toastsEnabled){{let node=document.getElementById('prospero-status');if(!node){{node=document.createElement('div');node.id='prospero-status';document.body.appendChild(node)}}node.textContent=message;clearTimeout(node.hideTimer);node.hideTimer=setTimeout(()=>node.remove(),3500)}}window.ipc.postMessage('trade-status:{id}:'+message)}};
         const refreshSearch=()=>{{
           if(location.origin!=='https://www.pathofexile.com'||!location.pathname.startsWith('/trade')){{travelStatus('Open a PoE trade search to refresh');return}}
           if(deepActive)stopDeepSearch('Deep Search stopped: refreshing search');
@@ -1111,7 +1117,7 @@ impl App {
           window.setSessionSettings=(keep,restart,only,anyway)=>{keepSessions.checked=keep;restartLive.checked=restart;onlyLive.checked=only;restartLive.disabled=!keep;onlyLive.disabled=!keep;teleportAnyway.checked=anyway};
           for(const [node,key] of [[keepSessions,'enabled'],[restartLive,'restart_live'],[onlyLive,'only_live']])node.onchange=()=>{if(node===keepSessions){restartLive.disabled=!node.checked;onlyLive.disabled=!node.checked}window.ipc.postMessage('session-setting:0:'+key+'='+(node.checked?'1':'0'))};
           teleportAnyway.onchange=()=>window.ipc.postMessage('session-setting:0:teleport_anyway='+(teleportAnyway.checked?'1':'0'));
-          document.getElementById('options-button').onclick=e=>{e.stopPropagation();options.hidden=!options.hidden};
+          document.getElementById('options-button').onclick=e=>{e.stopPropagation();window.ipc.postMessage('open-settings:0:')};
           retention.onchange=()=>window.ipc.postMessage('retention:0:'+retention.value);
           window.setDataUsage=(hours,count,bytes)=>{retention.value=String(hours);const size=bytes<1024?bytes+' B':bytes<1048576?(bytes/1024).toFixed(1)+' KB':(bytes/1048576).toFixed(1)+' MB';document.getElementById('data-usage').textContent='Stored snapshots: '+count+' · '+size};
           document.addEventListener('click',e=>{if(!options.hidden&&!options.contains(e.target)&&e.target.id!=='options-button')options.hidden=true});
@@ -1210,7 +1216,7 @@ impl App {
             let command=parts.next().unwrap_or_default();
             let id=parts.next().and_then(|v|v.parse::<usize>().ok());
             let value=parts.next().unwrap_or_default();
-            let event=match (command,id) { ("shell-ready",_)=>Command::ShellReady,("import-pob",_)=>{let Ok(payload)=serde_json::from_str::<serde_json::Value>(value) else{return};let Some(code)=payload.get("code").and_then(|v|v.as_str()).filter(|code|code.len()<=2_000_000) else{return};let league=payload.get("league").and_then(|v|v.as_str()).unwrap_or("").chars().take(80).collect();Command::ImportPob(code.into(),league)},("shopping-action",_)=>Command::ShoppingAction(value.into()),("shopping-dialog",_)=>Command::ShoppingDialog(value=="1"),("shopping-refresh",_)=>Command::RefreshShopping,("switch-game",_)=>Command::SwitchGame(value.into()),("default-game",_)=>Command::DefaultGame(value.into()),("travel-hotkey",_)=>Command::SetHotkey(value.into()),("deep-search-pages",_)=>match value.parse::<u8>(){Ok(pages) if (1..=10).contains(&pages)=>Command::SetDeepSearchPages(pages),_=>return},("startup-loadout",_)=>if value=="last"{Command::StartupLoadout(None)}else{match value.parse::<u64>(){Ok(id)=>Command::StartupLoadout(Some(id)),Err(_)=>return}},("add-url",_)=>Command::AddUrl(value.into()),("extension-invite",_)=>Command::ExtensionInvite(value.into()),("window-drag",_)=>Command::WindowDrag,("window-minimize",_)=>Command::WindowMinimize,("window-maximize",_)=>Command::WindowMaximize,("window-close",_)=>Command::WindowClose,("shortcut-key",_)=>Command::ShortcutKey(value.parse::<u8>().unwrap_or(0)),("close-behavior",_)=>match value {"tray"=>Command::CloseBehavior(true),"exit"=>Command::CloseBehavior(false),_=>return},("always-on-top",_)=>Command::AlwaysOnTop(value=="1"),("window-resize",_)=>match value {"North"=>Command::WindowResize(ResizeDirection::North),"South"=>Command::WindowResize(ResizeDirection::South),"East"=>Command::WindowResize(ResizeDirection::East),"West"=>Command::WindowResize(ResizeDirection::West),"NorthEast"=>Command::WindowResize(ResizeDirection::NorthEast),"NorthWest"=>Command::WindowResize(ResizeDirection::NorthWest),"SouthEast"=>Command::WindowResize(ResizeDirection::SouthEast),"SouthWest"=>Command::WindowResize(ResizeDirection::SouthWest),_=>return},("add",_)=>Command::Add,("close-all",_)=>Command::CloseAll,("close-queued",_)=>match value.parse::<usize>(){Ok(index)=>Command::CloseQueued(index),Err(_)=>return},("save-loadout",_)=>Command::SaveLoadout(value.into()),("load-loadout",_)=>match value.parse(){Ok(id)=>Command::LoadLoadout(id,false),Err(_)=>return},("replace-loadout",_)=>match value.parse(){Ok(id)=>Command::LoadLoadout(id,true),Err(_)=>return},("delete-loadout",_)=>match value.parse(){Ok(id)=>Command::DeleteLoadout(id),Err(_)=>return},("select",Some(id))=>Command::Toggle(id),("travel",Some(id))=>Command::Travel(id),("travel-seller",Some(id))=>Command::TravelSeller(id),("close",Some(id))=>Command::Close(id),("reload",Some(id))=>Command::Reload(id),("menu",Some(id))=>Command::Menu(id),("rename",Some(id))=>Command::Rename(id,value.into()),("color",Some(id))=>Command::Color(id,value.into()),("sound",Some(id))=>Command::Sound(id,value.into()),("preview",Some(id))=>Command::Preview(id,value.into()),("favorite",Some(_))=>Command::Favorite(value.into()),("sound-disabled",Some(id))=>Command::SoundDisabled(id,value=="1"),("pulse-disabled",Some(id))=>Command::PulseDisabled(id,value=="1"),("pulse-length",Some(id))=>Command::PulseLength(id,value.into()),("notification-mode",id)=>Command::NotificationMode(id.filter(|id|*id!=0),value.into()),("notification-cooldown",id)=>match value.parse::<u64>(){Ok(seconds)=>Command::NotificationCooldown(id.filter(|id|*id!=0),seconds),Err(_)=>if value=="default"{Command::NotificationCooldown(id.filter(|id|*id!=0),u64::MAX)}else{return}},("threshold",Some(id))=>Command::Threshold(id,value.into()),("m2",Some(id))=>Command::AutoTravel(id,value=="1"),("sidebar-collapse",_)=>Command::SidebarCollapse(value=="1"),("sidebar",Some(_))=>match value.parse::<u32>(){Ok(v)=>Command::SidebarWidth(v,false),Err(_)=>return},("sidebar-done",Some(_))=>match value.parse::<u32>(){Ok(v)=>Command::SidebarWidth(v,true),Err(_)=>return},("zoom",Some(id))=>if value=="default"{Command::SessionZoom(id,None)}else{match value.parse::<f64>(){Ok(v)=>Command::SessionZoom(id,Some(v)),Err(_)=>return}},("default-zoom",Some(_))=>match value.parse::<f64>(){Ok(v)=>Command::DefaultZoom(v),Err(_)=>return},("retention",Some(_))=>match value.parse::<u64>(){Ok(v)=>Command::Retention(v),Err(_)=>return},("session-setting",Some(_))=>match value.split_once('='){Some((key,flag))=>Command::SessionSetting(key.into(),flag=="1"),None=>return},_=>return };
+            let event=match (command,id) { ("shell-ready",_)=>Command::ShellReady,("open-settings",_)=>Command::OpenSettings,("import-pob",_)=>{let Ok(payload)=serde_json::from_str::<serde_json::Value>(value) else{return};let Some(code)=payload.get("code").and_then(|v|v.as_str()).filter(|code|code.len()<=2_000_000) else{return};let league=payload.get("league").and_then(|v|v.as_str()).unwrap_or("").chars().take(80).collect();Command::ImportPob(code.into(),league)},("shopping-action",_)=>Command::ShoppingAction(value.into()),("shopping-dialog",_)=>Command::ShoppingDialog(value=="1"),("shopping-refresh",_)=>Command::RefreshShopping,("switch-game",_)=>Command::SwitchGame(value.into()),("default-game",_)=>Command::DefaultGame(value.into()),("travel-hotkey",_)=>Command::SetHotkey(value.into()),("deep-search-pages",_)=>match value.parse::<u8>(){Ok(pages) if (1..=10).contains(&pages)=>Command::SetDeepSearchPages(pages),_=>return},("startup-loadout",_)=>if value=="last"{Command::StartupLoadout(None)}else{match value.parse::<u64>(){Ok(id)=>Command::StartupLoadout(Some(id)),Err(_)=>return}},("add-url",_)=>Command::AddUrl(value.into()),("extension-invite",_)=>Command::ExtensionInvite(value.into()),("window-drag",_)=>Command::WindowDrag,("window-minimize",_)=>Command::WindowMinimize,("window-maximize",_)=>Command::WindowMaximize,("window-close",_)=>Command::WindowClose,("shortcut-key",_)=>Command::ShortcutKey(value.parse::<u8>().unwrap_or(0)),("close-behavior",_)=>match value {"tray"=>Command::CloseBehavior(true),"exit"=>Command::CloseBehavior(false),_=>return},("always-on-top",_)=>Command::AlwaysOnTop(value=="1"),("window-resize",_)=>match value {"North"=>Command::WindowResize(ResizeDirection::North),"South"=>Command::WindowResize(ResizeDirection::South),"East"=>Command::WindowResize(ResizeDirection::East),"West"=>Command::WindowResize(ResizeDirection::West),"NorthEast"=>Command::WindowResize(ResizeDirection::NorthEast),"NorthWest"=>Command::WindowResize(ResizeDirection::NorthWest),"SouthEast"=>Command::WindowResize(ResizeDirection::SouthEast),"SouthWest"=>Command::WindowResize(ResizeDirection::SouthWest),_=>return},("add",_)=>Command::Add,("close-all",_)=>Command::CloseAll,("close-queued",_)=>match value.parse::<usize>(){Ok(index)=>Command::CloseQueued(index),Err(_)=>return},("save-loadout",_)=>Command::SaveLoadout(value.into()),("load-loadout",_)=>match value.parse(){Ok(id)=>Command::LoadLoadout(id,false),Err(_)=>return},("replace-loadout",_)=>match value.parse(){Ok(id)=>Command::LoadLoadout(id,true),Err(_)=>return},("delete-loadout",_)=>match value.parse(){Ok(id)=>Command::DeleteLoadout(id),Err(_)=>return},("select",Some(id))=>Command::Toggle(id),("travel",Some(id))=>Command::Travel(id),("travel-seller",Some(id))=>Command::TravelSeller(id),("close",Some(id))=>Command::Close(id),("reload",Some(id))=>Command::Reload(id),("menu",Some(id))=>Command::Menu(id),("rename",Some(id))=>Command::Rename(id,value.into()),("color",Some(id))=>Command::Color(id,value.into()),("sound",Some(id))=>Command::Sound(id,value.into()),("preview",Some(id))=>Command::Preview(id,value.into()),("favorite",Some(_))=>Command::Favorite(value.into()),("sound-disabled",Some(id))=>Command::SoundDisabled(id,value=="1"),("pulse-disabled",Some(id))=>Command::PulseDisabled(id,value=="1"),("pulse-length",Some(id))=>Command::PulseLength(id,value.into()),("notification-mode",id)=>Command::NotificationMode(id.filter(|id|*id!=0),value.into()),("notification-cooldown",id)=>match value.parse::<u64>(){Ok(seconds)=>Command::NotificationCooldown(id.filter(|id|*id!=0),seconds),Err(_)=>if value=="default"{Command::NotificationCooldown(id.filter(|id|*id!=0),u64::MAX)}else{return}},("threshold",Some(id))=>Command::Threshold(id,value.into()),("m2",Some(id))=>Command::AutoTravel(id,value=="1"),("sidebar-collapse",_)=>Command::SidebarCollapse(value=="1"),("sidebar",Some(_))=>match value.parse::<u32>(){Ok(v)=>Command::SidebarWidth(v,false),Err(_)=>return},("sidebar-done",Some(_))=>match value.parse::<u32>(){Ok(v)=>Command::SidebarWidth(v,true),Err(_)=>return},("zoom",Some(id))=>if value=="default"{Command::SessionZoom(id,None)}else{match value.parse::<f64>(){Ok(v)=>Command::SessionZoom(id,Some(v)),Err(_)=>return}},("default-zoom",Some(_))=>match value.parse::<f64>(){Ok(v)=>Command::DefaultZoom(v),Err(_)=>return},("retention",Some(_))=>match value.parse::<u64>(){Ok(v)=>Command::Retention(v),Err(_)=>return},("session-setting",Some(_))=>match value.split_once('='){Some((key,flag))=>Command::SessionSetting(key.into(),flag=="1"),None=>return},_=>return };
             let _=p.send_event(event);
         }).build_as_child(&window)?;
         let retention_hours=load_retention();
@@ -1250,7 +1256,9 @@ impl App {
         let gate_open=load_gate();
         let last_attempt=load_last_rate_fetch().or_else(||rates.as_ref().and_then(|snapshot|fs::metadata(snapshot_path(snapshot.hour)).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok().map(|time|time.as_secs())));
         let next_rate_refresh=Instant::now()+Duration::from_secs(rate_wait_seconds(unix_now(),last_attempt));
-        let mut app = Self { sign_in_url:None, active_game,default_game,startup_loadout,travel_hotkey,deep_search_pages,last_travel_seller:None,hotkey_error:None,inactive_state, fetch_budget:fetch_budget::FetchBudget::new(), window, shell, context, sessions: Vec::new(), pending_sessions:VecDeque::new(), session_starts:VecDeque::new(), loadouts, shopping:load_shopping(), shopping_dialog_open:false, favorites: load_favorites(), used_sounds, expanded: None, next_id: 1, next_queue_id:1, creation_count, sidebar_width,sidebar_collapsed,default_zoom, proxy, #[cfg(debug_assertions)] trace_sender:dev_trace::start_writer(data_dir().join("trade-trace.jsonl")), rates, retention_hours, keep_sessions,restart_live,only_live,teleport_anyway,close_to_tray,always_on_top,gate_open,gate_step:0,gate_started:None,notification_mode,notification_cooldown, restoring:true, tray_hidden:false, next_rate_refresh, rate_fetching:false };
+        let toast_settings=state.get("toast_settings").and_then(|value|serde_json::from_value(value.clone()).ok()).unwrap_or_default();
+        let toast_settings=toast_settings::ToastSettings::validate(toast_settings,&available_sounds());
+        let mut app = Self { sign_in_url:None, active_game,default_game,startup_loadout,travel_hotkey,deep_search_pages,last_travel_seller:None,hotkey_error:None,inactive_state, fetch_budget:fetch_budget::FetchBudget::new(), window, shell, context, sessions: Vec::new(), pending_sessions:VecDeque::new(), session_starts:VecDeque::new(), loadouts, shopping:load_shopping(), shopping_dialog_open:false, favorites: load_favorites(), used_sounds, expanded: None, next_id: 1, next_queue_id:1, creation_count, sidebar_width,sidebar_collapsed,default_zoom, proxy, #[cfg(debug_assertions)] trace_sender:dev_trace::start_writer(data_dir().join("trade-trace.jsonl")), rates, retention_hours, keep_sessions,restart_live,only_live,teleport_anyway,close_to_tray,always_on_top,gate_open,gate_step:0,gate_started:None,notification_mode,notification_cooldown,toast_settings, restoring:true, tray_hidden:false, next_rate_refresh, rate_fetching:false };
         app.layout();
         app.update_data_usage();
         app.update_session_settings();
@@ -1430,6 +1438,20 @@ impl App {
         let _=self.shell.evaluate_script(&format!("setDataUsage({},{count},{bytes})",self.retention_hours));
     }
 
+    fn settings_snapshot(&self) -> serde_json::Value {
+        let (count,bytes)=prune_snapshots(self.retention_hours);
+        let size=if bytes<1024 {format!("{bytes} B")}else if bytes<1_048_576 {format!("{:.1} KB",bytes as f64/1024.0)}else{format!("{:.1} MB",bytes as f64/1_048_576.0)};
+        let loadouts:Vec<_>=self.loadouts.iter().filter_map(|item|Some(serde_json::json!({"id":loadout_id(item)?,"name":item.get("name")?.as_str()?}))).collect();
+        serde_json::json!({
+            "default_game":self.default_game,"startup_loadout":self.startup_loadout,"deep_search_pages":self.deep_search_pages,
+            "travel_hotkey":self.travel_hotkey,"hotkey_error":self.hotkey_error,"notification_mode":self.notification_mode,
+            "notification_cooldown":self.notification_cooldown,"close_to_tray":self.close_to_tray,"always_on_top":self.always_on_top,
+            "keep_sessions":self.keep_sessions,"restart_live":self.restart_live,"only_live":self.only_live,
+            "teleport_anyway":self.teleport_anyway,"retention":self.retention_hours,"snapshot_count":count,"snapshot_size":size,
+            "loadouts":loadouts,"sounds":available_sounds(),"toast":self.toast_settings
+        })
+    }
+
     fn update_session_settings(&self) {
         let _=self.shell.evaluate_script(&format!("setSessionSettings({},{},{},{})",self.keep_sessions,self.restart_live,self.only_live,self.teleport_anyway));
         let _=self.shell.evaluate_script(&format!("setDeepSearchPages({})",self.deep_search_pages));
@@ -1443,6 +1465,12 @@ impl App {
         let _=self.shell.evaluate_script(&format!("setGate({})",self.gate_open));
         let mode=serde_json::to_string(&self.notification_mode).unwrap_or_default();
         let _=self.shell.evaluate_script(&format!("setNotificationSettings({mode},{})",self.notification_cooldown));
+    }
+
+    fn update_toast_enabled(&self) {
+        for session in &self.sessions {
+            let _=session.view.evaluate_script(&format!("window.postMessage({{prosperoToastsEnabled:{}}},'*')",self.toast_settings.enabled));
+        }
     }
 
     fn save_session_state(&self) {
@@ -1460,7 +1488,7 @@ impl App {
             if let Some(object)=entry.as_object_mut(){object.insert("url".into(),serde_json::json!(if pending.retained_live{live_url(&pending.url)}else{pending.url.clone()}));object.insert("title".into(),serde_json::json!(pending.title));object.insert("live".into(),serde_json::json!(pending.retained_live));}
             entries.push(entry);
         }}
-        let state=serde_json::json!({"enabled":self.keep_sessions,"restart_live":self.restart_live,"only_live":self.only_live,"teleport_anyway":self.teleport_anyway,"close_to_tray":self.close_to_tray,"always_on_top":self.always_on_top,"k1":self.gate_open,"notification_mode":self.notification_mode,"notification_cooldown":self.notification_cooldown,"sidebar_width":self.sidebar_width,"sidebar_collapsed":self.sidebar_collapsed,"default_zoom":self.default_zoom,"focused":focused,"creation_count":self.creation_count,"used_sounds":self.used_sounds,"sessions":entries,"active_game":self.active_game,"default_game":self.default_game,"startup_loadout":self.startup_loadout.map(|id|id.to_string()),"travel_hotkey":self.travel_hotkey,"deep_search_pages":self.deep_search_pages,"inactive_state":if self.keep_sessions {self.inactive_state.clone()}else{serde_json::json!({"sessions":[],"focused":null})}});
+        let state=serde_json::json!({"enabled":self.keep_sessions,"restart_live":self.restart_live,"only_live":self.only_live,"teleport_anyway":self.teleport_anyway,"close_to_tray":self.close_to_tray,"always_on_top":self.always_on_top,"k1":self.gate_open,"notification_mode":self.notification_mode,"notification_cooldown":self.notification_cooldown,"toast_settings":self.toast_settings,"sidebar_width":self.sidebar_width,"sidebar_collapsed":self.sidebar_collapsed,"default_zoom":self.default_zoom,"focused":focused,"creation_count":self.creation_count,"used_sounds":self.used_sounds,"sessions":entries,"active_game":self.active_game,"default_game":self.default_game,"startup_loadout":self.startup_loadout.map(|id|id.to_string()),"travel_hotkey":self.travel_hotkey,"deep_search_pages":self.deep_search_pages,"inactive_state":if self.keep_sessions {self.inactive_state.clone()}else{serde_json::json!({"sessions":[],"focused":null})}});
         let path=sessions_path();
         if let Some(parent)=path.parent(){let _=fs::create_dir_all(parent);}
         if let Ok(bytes)=serde_json::to_vec(&state){if let Err(error)=fs::write(path,bytes){eprintln!("Could not save trade sessions: {error}");}}
@@ -1558,6 +1586,10 @@ impl App {
 
     fn command(&mut self, command: Command) {
         match command {
+            Command::ToastSettings(settings)=>{self.toast_settings=settings.validate(&available_sounds());self.update_toast_enabled();self.save_session_state();},
+            Command::ToastSoundPreview(sound)=>self.send_audio(&sound,false),
+            Command::SettingsExtension=>{let _=self.shell.evaluate_script("document.getElementById('extension-settings').click()");self.window.set_focus();},
+            Command::OpenSettings|Command::SettingsAction(_)=>{},
             Command::ExtensionInvite(action)=>match action.as_str(){
                 "dismiss"=>{let _=fs::write(extension_invite_path(),b"1");},
                 "chromium"|"firefox"=>open_setup_page(&action),
@@ -1640,7 +1672,7 @@ impl App {
                 else if value!=u64::MAX {self.notification_cooldown=value;self.update_session_settings();self.save_session_state();}
             },
             Command::ZoomStep(id,direction)=>{if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){let current=s.zoom_override.unwrap_or(self.default_zoom);let next=if direction>0{ZOOM_STEPS.iter().copied().find(|v|*v>current+0.001)}else{ZOOM_STEPS.iter().rev().copied().find(|v|*v<current-0.001)};if let Some(next)=next{if s.view.zoom(next).is_ok(){s.zoom_override=Some(next);self.save_session_state();}}}},
-            Command::TradeReady(id)=>{if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.ready=true;let focused=self.expanded==Some(id);let _=s.view.evaluate_script(&format!("window.postMessage({{prosperoExpanded:{focused},prosperoDeepPages:{}}},'*')",self.deep_search_pages));Self::update_ping_title(s);self.send_session_rates(id);self.send_travel(id);}},
+            Command::TradeReady(id)=>{if let Some(s)=self.sessions.iter_mut().find(|s|s.id==id){s.ready=true;let focused=self.expanded==Some(id);let _=s.view.evaluate_script(&format!("window.postMessage({{prosperoExpanded:{focused},prosperoDeepPages:{},prosperoToastsEnabled:{}}},'*')",self.deep_search_pages,self.toast_settings.enabled));Self::update_ping_title(s);self.send_session_rates(id);self.send_travel(id);}},
             Command::ShoppingDialog(open)=>{self.shopping_dialog_open=open;self.layout();},
             Command::ShoppingLeague(game,result)=>{if self.active_game==game{match result{Ok(league)=>{let _=self.shell.evaluate_script(&format!("setShoppingDefaultLeague({},{})",serde_json::to_string(&game).unwrap(),serde_json::to_string(&league).unwrap()));},Err(error)=>{let _=self.shell.evaluate_script(&format!("shoppingImportDone({})",serde_json::to_string(&error).unwrap()));}}}},
             Command::ImportPob(code,league)=>{let proxy=self.proxy.clone();std::thread::spawn(move||{let result=shopping::import(&code,&league);let _=proxy.send_event(Command::ShoppingImported(result));});},
@@ -1832,6 +1864,7 @@ fn main() {
         let title:Vec<u16>="Prospero startup error".encode_utf16().chain(Some(0)).collect();
         unsafe{windows::Win32::UI::WindowsAndMessaging::MessageBoxW(None,PCWSTR(body.as_ptr()),PCWSTR(title.as_ptr()),windows::Win32::UI::WindowsAndMessaging::MB_OK|windows::Win32::UI::WindowsAndMessaging::MB_ICONERROR);}
     }));
+    #[cfg(debug_assertions)] dev_diagnostics::install_panic_hook();
     if let Some(arg)=env::args().nth(1).filter(|value|value.starts_with("poetrade:")){
         let Some(url)=protocol_trade_url(&arg) else{return};
         if let Err(error)=queue_external_link(&url){eprintln!("Could not queue trade link: {error}");return}
@@ -1844,12 +1877,13 @@ fn main() {
     let _instance_mutex=unsafe{CreateMutexW(None,false,mutex_name)}.expect("Prospero instance mutex");
     if unsafe{GetLastError()}==ERROR_ALREADY_EXISTS{
         if let Ok(hwnd)=unsafe{FindWindowW(None,w!("Prospero"))}{
-            unsafe{ShowWindow(hwnd,SW_RESTORE);let _=SetForegroundWindow(hwnd);}
+            unsafe{let _=ShowWindow(hwnd,SW_RESTORE);let _=SetForegroundWindow(hwnd);}
         }
         return
     }
     let current_exe=env::current_exe().expect("Prospero executable path");
     if fallback_run.is_none()&&!helper_child&&recovery::offer_fallback(&current_exe,env!("CARGO_PKG_VERSION")){return}
+    #[cfg(debug_assertions)] dev_diagnostics::record_previous_run();
     let crash_guard=if fallback_run.is_none()&&!helper_child{recovery::CrashGuard::start(&current_exe,env!("CARGO_PKG_VERSION")).map_err(|error|eprintln!("Crash recovery unavailable: {error}")).ok()}else{None};
     ensure_updater();
     prepare_portable_storage();
@@ -1881,9 +1915,14 @@ fn main() {
     std::thread::spawn(move ||loop {let _=external_proxy.send_event(Command::ExternalLinks);std::thread::sleep(Duration::from_millis(400));});
     std::thread::spawn(move ||loop {std::thread::sleep(Duration::from_millis(500));if update_signal.exists(){let _=fs::remove_file(&update_signal);let _=update_proxy.send_event(Command::TrayExit);break;}});
     let window_icon=Icon::from_rgba(include_bytes!("logo_64.rgba").to_vec(),64,64).expect("window icon");
-    let window=WindowBuilder::new().with_title("Prospero").with_decorations(false).with_window_icon(Some(window_icon)).with_inner_size(LogicalSize::new(1280.0,800.0)).with_min_inner_size(LogicalSize::new(400.0,300.0)).build(&event_loop).expect("window");
+    let mut window_state=window_state::WindowState::load();
+    let builder=WindowBuilder::new().with_title("Prospero").with_decorations(false).with_window_icon(Some(window_icon)).with_inner_size(LogicalSize::new(1280.0,800.0)).with_min_inner_size(LogicalSize::new(400.0,300.0));
+    let window=window_state.main_builder(builder,&event_loop).build(&event_loop).expect("window");
+    window_state.capture_main(&window);
     let mut app=App::new(window,event_loop.create_proxy()).expect("WebView2 runtime");
     let mut trade_toast=trade_toast::TradeToast::new(&event_loop).map_err(|error|eprintln!("Trade overlay unavailable: {error}")).ok();
+    if let Some(toast)=trade_toast.as_mut(){toast.set_settings(app.toast_settings.clone());}
+    let mut settings_window:Option<settings_window::SettingsWindow>=None;
     let mut hotkey_guard=match hotkey::Guard::new(&app.window,event_loop.create_proxy()) {Ok(guard)=>Some(guard),Err(error)=>{app.hotkey_error=Some(error);None}};
     if let Some(guard)=hotkey_guard.as_mut(){if let Err(error)=guard.register_seller(){eprintln!("{error}");}}
     if let Some(guard)=hotkey_guard.as_mut(){if let Err(error)=guard.register_refresh(){eprintln!("{error}");}}
@@ -1893,9 +1932,9 @@ fn main() {
     app.update_session_settings();
     let mut tray=create_tray(&app.window,event_loop.create_proxy()).map_err(|error|eprintln!("System tray unavailable: {error}")).ok();
     app.maybe_refresh_rates();
-    event_loop.run(move |event,_,flow| {let _=&crash_guard; match event {
-        Event::UserEvent(Command::TrayExit)=>{tray.take();*flow=ControlFlow::Exit;return;},
-        Event::UserEvent(Command::WindowClose)=>{if app.close_to_tray&&tray.is_some(){app.hide_to_tray();}else{tray.take();*flow=ControlFlow::Exit;return;}},
+    event_loop.run(move |event,target,flow| {let _=&crash_guard; match event {
+        Event::UserEvent(Command::TrayExit)=>{window_state.save_open_windows(&app.window,settings_window.as_ref().map(|settings|&settings.window));tray.take();*flow=ControlFlow::Exit;return;},
+        Event::UserEvent(Command::WindowClose)=>{window_state.save_open_windows(&app.window,settings_window.as_ref().map(|settings|&settings.window));if app.close_to_tray&&tray.is_some(){app.hide_to_tray();}else{tray.take();*flow=ControlFlow::Exit;return;}},
         Event::UserEvent(Command::SetHotkey(value))=>{
             if let Some(binding)=hotkey::parse(&value){
                 if let Some(guard)=hotkey_guard.as_mut(){
@@ -1905,16 +1944,58 @@ fn main() {
                     }
                 }else{app.hotkey_error=Some("Global hotkeys are unavailable".into());}
                 app.update_session_settings();
+                if let Some(settings)=settings_window.as_ref(){settings.sync(&app.settings_snapshot());}
             }
+        },
+        Event::UserEvent(Command::OpenSettings)=>{
+            #[cfg(debug_assertions)] dev_diagnostics::record("open settings");
+            if settings_window.is_none(){
+                match settings_window::SettingsWindow::new(target,app.proxy.clone(),&app.window,&window_state) {
+                    Ok(window)=>settings_window=Some(window),
+                    Err(error)=>eprintln!("Could not open settings: {error}"),
+                }
+            }
+            if let Some(settings)=settings_window.as_ref(){settings.window.set_focus();settings.sync(&app.settings_snapshot());}
+        },
+        Event::UserEvent(Command::SettingsAction(body))=>{
+            if let Some(command)=settings_window::decode_action(&body){let _=app.proxy.send_event(command);}
+            else if let Some(settings)=settings_window.as_ref(){settings.sync(&app.settings_snapshot());}
         },
         Event::UserEvent(Command::HotkeyTravel)=>{if !app.tray_hidden{if let Some(id)=app.expanded{app.command(Command::Travel(id));}}},
         Event::UserEvent(Command::HotkeySeller)=>{if !app.tray_hidden{if let Some(id)=app.expanded{app.command(Command::TravelSeller(id));}}},
         Event::UserEvent(Command::HotkeyRefresh)=>{if !app.tray_hidden{if let Some(id)=app.expanded{app.command(Command::RefreshSearch(id));}}},
-        Event::UserEvent(Command::TradeStatus(id,message))=>{if app.sessions.iter().any(|session|session.id==id){if let Some(toast)=trade_toast.as_mut(){toast.show(&message);}}},
-        Event::UserEvent(command)=>app.command(command),
-        Event::WindowEvent{window_id,event:WindowEvent::Resized(_),..} if window_id==app.window.id()=>app.layout(),
+        Event::UserEvent(Command::TradeStatus(id,message))=>{if app.toast_settings.enabled&&app.sessions.iter().any(|session|session.id==id){
+            #[cfg(debug_assertions)] dev_diagnostics::record(if toast_settings::ToastSettings::is_error(&message){"trade status error"}else{"trade status"});
+            let sound=if toast_settings::ToastSettings::is_error(&message){&app.toast_settings.error_sound}else{&app.toast_settings.ping_sound};
+            if !sound.is_empty(){app.send_audio(sound,false);}
+            if let Some(toast)=trade_toast.as_mut(){toast.show(&message);}
+        }},
+        Event::UserEvent(command)=>{
+            let sync=matches!(&command,Command::DefaultGame(_)|Command::StartupLoadout(_)|Command::SetDeepSearchPages(_)|Command::NotificationMode(None,_)|Command::NotificationCooldown(None,_)|Command::CloseBehavior(_)|Command::AlwaysOnTop(_)|Command::SessionSetting(_,_ )|Command::Retention(_)|Command::ToastSettings(_)|Command::SaveLoadout(_)|Command::DeleteLoadout(_));
+            let toast_changed=matches!(&command,Command::ToastSettings(_));
+            #[cfg(debug_assertions)] if toast_changed{dev_diagnostics::record("toast settings changed");}
+            app.command(command);
+            if toast_changed{if let Some(toast)=trade_toast.as_mut(){toast.set_settings(app.toast_settings.clone());}}
+            if sync{if let Some(settings)=settings_window.as_ref(){settings.sync(&app.settings_snapshot());}}
+        },
+        Event::WindowEvent{window_id,event:WindowEvent::CloseRequested,..} if settings_window.as_ref().is_some_and(|settings|settings.window.id()==window_id)=>{
+            #[cfg(debug_assertions)] dev_diagnostics::record("close settings");
+            if let Some(settings)=settings_window.as_ref(){window_state.capture_settings(&settings.window,&app.window);window_state.save();}
+            settings_window=None;
+        },
+        Event::WindowEvent{window_id,event:WindowEvent::Moved(_),..} if settings_window.as_ref().is_some_and(|settings|settings.window.id()==window_id)=>{
+            if let Some(settings)=settings_window.as_ref(){window_state.capture_settings(&settings.window,&app.window);}
+        },
+        Event::WindowEvent{window_id,event:WindowEvent::Moved(_),..} if window_id==app.window.id()=>{
+            window_state.capture_main(&app.window);
+            if let Some(settings)=settings_window.as_ref(){window_state.place_settings(&settings.window,&app.window);}
+        },
+        Event::WindowEvent{window_id,event:WindowEvent::Resized(_),..} if window_id==app.window.id()=>{
+            app.layout();window_state.capture_main(&app.window);
+            if let Some(settings)=settings_window.as_ref(){window_state.place_settings(&settings.window,&app.window);}
+        },
         Event::WindowEvent{window_id,event:WindowEvent::KeyboardInput { event: key, .. },..} if window_id==app.window.id() && key.state==ElementState::Pressed && key.physical_key==KeyCode::Escape=>app.command(Command::Restore),
-        Event::WindowEvent{window_id,event:WindowEvent::CloseRequested,..} if window_id==app.window.id()=>{if app.close_to_tray&&tray.is_some(){app.hide_to_tray();}else{tray.take();*flow=ControlFlow::Exit;return;}},
+        Event::WindowEvent{window_id,event:WindowEvent::CloseRequested,..} if window_id==app.window.id()=>{window_state.save_open_windows(&app.window,settings_window.as_ref().map(|settings|&settings.window));if app.close_to_tray&&tray.is_some(){app.hide_to_tray();}else{tray.take();*flow=ControlFlow::Exit;return;}},
         _=>{}
     }app.expire_pulses();app.pump_sessions();app.pump_fetches();app.maybe_refresh_rates();
     if let Some(toast)=trade_toast.as_mut(){toast.tick();}

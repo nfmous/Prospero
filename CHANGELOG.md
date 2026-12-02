@@ -1,6 +1,23 @@
 # Changelog
 
-## 0.4.2 — Unreleased
+## 0.4.3 — 2026-12-02
+
+### Settings and trade toasts
+
+- Options now opens a dedicated settings window with compact sections for launch, search, notifications, sessions, storage, and trade toasts. The settings window stays above Prospero even when Always on top is enabled.
+- On first use, Settings opens centered over Prospero. After it is moved and closed, it reopens at the saved position relative to Prospero and stays on Prospero's current monitor. Prospero also restores its last normal window position, size, and maximized state after restart.
+- Added an **Enable trade toasts** switch, enabled by default. Turning it off hides the native in-game toast, suppresses the trade page's status toast, and silences toast sounds. The settings preview remains available for customization.
+- Added a checkbox to show a live sample toast in Settings, with examples for teleporting, unavailable items, and search status.
+- Toast text can use a selected font family, size, bold, and italic style. Unavailable-item and teleport messages can each override the default font independently.
+- Added separate color controls for item, action, and seller text, plus a general trade ping sound and a separate error sound. Sound choices can be previewed and are saved with the other settings.
+- The native toast and settings preview now fit their width to the message text. The game toast remains horizontally centered and limits its width to the game window.
+
+### Development diagnostics
+
+- Debug builds now append panic backtraces, startup markers for a previous abnormal exit, and key settings and trade-status events to ignored `dev/data/diagnostics/prospero.log`. This logger is excluded from release builds.
+- Added an optional development-only `ctfmon.exe` exception capture script. It downloads and verifies Microsoft's ProcDump, then records one small triage dump under ignored `dev/data/diagnostics/` when run during a reproduction. It does not change Windows Error Reporting or install a system-wide debugger, and ProcDump is not packaged with Prospero.
+
+## 0.4.2 — 2026-12-01
 
 ### Update recovery
 
