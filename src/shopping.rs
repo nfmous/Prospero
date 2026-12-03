@@ -1,5 +1,5 @@
 use std::{collections::HashMap,io::{Read,Write},sync::{Mutex,OnceLock},time::{Duration,Instant}};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD,Engine};
+use base64::{engine::general_purpose::{STANDARD,URL_SAFE_NO_PAD},Engine};
 use flate2::{read::{GzDecoder,ZlibDecoder},write::GzEncoder,Compression};
 use serde_json::{json,Value};
 
@@ -346,6 +346,38 @@ pub fn buyout_url(input:&str)->Option<String>{
     url.path_segments_mut().ok()?.pop().push(&code);
     Some(url.to_string())
 }
+pub fn import_better_trading(input:&str,league:&str)->Result<(String,Vec<Value>),String>{
+    if input.len()>MAX_IMPORT{return Err("Better Trading export is too large".into())}
+    let mut groups=Vec::new();
+    for line in input.lines().map(str::trim).filter(|line|!line.is_empty()&&!line.chars().all(|ch|ch=='-')){
+        let encoded=line.strip_prefix("3:").ok_or("Expected a Better Trading export code starting with 3:")?;
+        let bytes=STANDARD.decode(encoded).or_else(|_|URL_SAFE_NO_PAD.decode(encoded.trim_end_matches('='))).map_err(|_|"Could not decode Better Trading export".to_string())?;
+        if bytes.len()>MAX_IMPORT{return Err("Better Trading export is too large".into())}
+        let group:Value=serde_json::from_slice(&bytes).map_err(|_|"Could not parse Better Trading export".to_string())?;
+        let title=group.get("tit").and_then(Value::as_str).map(str::trim).filter(|title|!title.is_empty()&&title.len()<=100).ok_or("Better Trading list has no title")?;
+        let trades=group.get("trs").and_then(Value::as_array).ok_or("Better Trading list has no searches")?;
+        groups.push((title.to_string(),trades.clone()));
+    }
+    if groups.is_empty(){return Err("Paste a Better Trading export code or select a TXT file".into())}
+    let game="poe1";
+    let league=if league.trim().is_empty(){current_league(game)?}else{league.trim().to_string()};
+    if league.len()>80||league.contains('/')||league.contains('\\'){return Err("Invalid trade league".into())}
+    let mut result=Vec::new();
+    for (group,trades) in groups{
+        for trade in trades{
+            let Some(title)=trade.get("tit").and_then(Value::as_str).map(str::trim).filter(|title|!title.is_empty()&&title.len()<=200) else{continue};
+            let Some(loc)=trade.get("loc").and_then(Value::as_str) else{continue};
+            let Some(code)=loc.strip_prefix("1:search:").filter(|code|!code.is_empty()&&code.len()<=1800&&code.bytes().all(|ch|ch.is_ascii_alphanumeric()||ch==b'-'||ch==b'_'||ch==b'=')) else{continue};
+            let mut url=reqwest::Url::parse("https://www.pathofexile.com/trade/search").unwrap();
+            url.path_segments_mut().unwrap().push(&league).push(code);
+            result.push(json!({"game":game,"slot":"Manual","title":title,"base":"","mods":[],"url":url.to_string(),"league":league,"acquired":false,"custom_link":true,"category":format!("Better Trading · {group}")}));
+            if result.len()>=300{break}
+        }
+        if result.len()>=300{break}
+    }
+    if result.is_empty(){return Err("No supported trade searches in Better Trading export".into())}
+    Ok((game.into(),result))
+}
 pub fn import(input:&str,league:&str)->Result<(String,Vec<Value>),String>{
     let input=resolve_input(input)?;
     let xml=decode_build(&input)?;
@@ -366,7 +398,8 @@ pub fn import(input:&str,league:&str)->Result<(String,Vec<Value>),String>{
         let name=if matches!(rarity.as_str(),"UNIQUE"|"RELIC"){title.as_str()}else{""};
         let mod_groups=item_mod_groups(raw);
         let (url,matched_mods)=search_url(game,&league,&rarity,name,&base,&mods,&mod_groups,&stats)?;
-        let mut item=json!({"game":game,"slot":slot_name,"title":title,"base":base,"mods":mods,"mod_groups":mod_groups,"core_stats":item_core_stats(raw),"matched_mods":matched_mods,"league":league,"url":url,"acquired":false,"reviewed":false,"selected_mods":[]});
+        let corrupted=raw.lines().any(|line|line.trim()=="Corrupted");
+        let mut item=json!({"game":game,"slot":slot_name,"title":title,"base":base,"rarity":rarity,"corrupted":corrupted,"mods":mods,"mod_groups":mod_groups,"core_stats":item_core_stats(raw),"matched_mods":matched_mods,"league":league,"url":url,"acquired":false,"reviewed":false,"selected_mods":[]});
         enrich_item_view(&mut item);
         result.push(item);
         if result.len()>=100{break}
@@ -395,10 +428,30 @@ pub fn regenerate(items:&mut [Value])->usize{
 
 #[cfg(test)] mod tests{
     use super::*;
+    #[test] fn imports_better_trading_groups_and_searches(){
+        let first=STANDARD.encode(json!({"tit":"Mapping","trs":[{"tit":"Maps","loc":"1:search:abc123"}]}).to_string());
+        let second=STANDARD.encode(json!({"tit":"Gems","trs":[{"tit":"Vaal Haste","loc":"1:search:def456"}]}).to_string());
+        let input=format!("3:{first}\n--------------------\n3:{second}");
+        let (game,items)=import_better_trading(&input,"Standard").unwrap();
+        assert_eq!(game,"poe1");assert_eq!(items.len(),2);
+        assert_eq!(items[0]["category"],"Better Trading · Mapping");
+        assert_eq!(items[1]["title"],"Vaal Haste");
+        assert_eq!(items[1]["url"],"https://www.pathofexile.com/trade/search/Standard/def456");
+        assert!(import_better_trading("3:not-base64","Standard").is_err());
+    }
     #[test] fn parses_active_item_set(){
         let xml=r#"<PathOfBuilding><Items activeItemSet="2"><Item id="1">Rarity: UNIQUE&#10;Headhunter&#10;Leather Belt</Item><Item id="2">Rarity: RARE&#10;Doom Band&#10;Two-Stone Ring&#10;+35% to Fire Resistance</Item><ItemSet id="1"><Slot name="Belt" itemId="1"/></ItemSet><ItemSet id="2"><Slot name="Ring 1" itemId="2"/></ItemSet></Items></PathOfBuilding>"#;
         let (game,items)=import(xml,"Standard").unwrap();assert_eq!(game,"poe1");assert_eq!(items.len(),1);assert_eq!(items[0]["slot"],"Ring 1");assert_eq!(items[0]["base"],"Two-Stone Ring");
         let code=items[0]["url"].as_str().unwrap().rsplit('/').next().unwrap();let bytes=URL_SAFE_NO_PAD.decode(code).unwrap();let mut decoder=flate2::read::GzDecoder::new(bytes.as_slice());let mut query=String::new();decoder.read_to_string(&mut query).unwrap();assert!(query.contains("Two-Stone Ring"));
+    }
+    #[test] fn imports_item_rarity_and_corruption(){
+        let xml=r#"<PathOfBuilding><Items activeItemSet="1"><Item id="1">Rarity: MAGIC&#10;Glacial Opal Wand&#10;Opal Wand</Item><Item id="2">Rarity: UNIQUE&#10;Rathpith Globe&#10;Titanium Spirit Shield&#10;Corrupted</Item><ItemSet id="1"><Slot name="Weapon 1" itemId="1"/><Slot name="Weapon 2" itemId="2"/></ItemSet></Items></PathOfBuilding>"#;
+        let (_,items)=import(xml,"Standard").unwrap();
+        assert_eq!(items.len(),2);
+        assert_eq!(items[0]["rarity"],"MAGIC");
+        assert_eq!(items[0]["corrupted"],false);
+        assert_eq!(items[1]["rarity"],"UNIQUE");
+        assert_eq!(items[1]["corrupted"],true);
     }
     #[test] fn decodes_pob_export_code(){
         let xml="<PathOfBuilding2><Items/></PathOfBuilding2>";

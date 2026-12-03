@@ -35,9 +35,24 @@ fn endpoint()->Result<reqwest::Url,String>{
 
 pub fn send(item:&Value,index:usize)->Result<(),String>{
     let body=payload(item,index)?;
+    send_body(&body)
+}
+
+pub fn feedback_payload(message:&str,game:&str)->Result<Value,String>{
+    let message=message.trim();
+    if message.is_empty()||message.chars().count()>512{return Err("Enter a report of up to 512 characters".into())}
+    if !matches!(game,"poe1"|"poe2"){return Err("Missing game".into())}
+    Ok(json!({"kind":"feedback","app_version":env!("CARGO_PKG_VERSION"),"game":game,"message":message}))
+}
+
+pub fn send_feedback(message:&str,game:&str)->Result<(),String>{
+    send_body(&feedback_payload(message,game)?)
+}
+
+fn send_body(body:&Value)->Result<(),String>{
     let url=endpoint()?;
-    let client=reqwest::blocking::Client::builder().user_agent("Prospero modifier report").redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(10)).build().map_err(|_|"Could not prepare report")?;
-    let response=client.post(url).json(&body).send().map_err(|_|"Could not reach the report collector")?;
+    let client=reqwest::blocking::Client::builder().user_agent("Prospero report").redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(10)).build().map_err(|_|"Could not prepare report")?;
+    let response=client.post(url).json(body).send().map_err(|_|"Could not reach the report collector")?;
     if !response.status().is_success(){return Err(format!("Report collector returned {}",response.status()))}
     Ok(())
 }
@@ -52,5 +67,13 @@ pub fn send(item:&Value,index:usize)->Result<(),String>{
         assert_eq!(report["item_base"],"Abyssal Sceptre");
         assert!(report.get("account").is_none()&&report.get("url").is_none());
         assert!(payload(&item,1).is_err());
+    }
+    #[test] fn feedback_is_bounded_and_contains_no_activity(){
+        let report=feedback_payload(&"a".repeat(512),"poe2").unwrap();
+        assert_eq!(report["message"].as_str().unwrap().chars().count(),512);
+        assert_eq!(report["kind"],"feedback");
+        assert!(report.get("item_name").is_none());
+        assert!(feedback_payload(&"a".repeat(513),"poe2").is_err());
+        assert!(feedback_payload("   ","poe1").is_err());
     }
 }

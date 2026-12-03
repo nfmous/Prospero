@@ -53,6 +53,17 @@ test("each explicit report request appends one row", async () => {
   assert.notEqual(rows[0].report_id, rows[1].report_id);
 });
 
+test("general feedback accepts 512 characters in the same collector", async () => {
+  const { env, rows } = fixture();
+  const message = "x".repeat(512);
+  assert.equal((await worker.fetch(post({ kind: "feedback", app_version: "0.5.2", game: "poe1", message }), env)).status, 201);
+  assert.equal(rows[0].modifier_group, "general");
+  assert.equal(rows[0].modifier_text, message);
+  assert.equal((await worker.fetch(post({ kind: "feedback", app_version: "0.5.2", game: "poe1", message: "x".repeat(513) }), env)).status, 400);
+  assert.equal((await worker.fetch(post({ kind: "feedback", app_version: "0.5.2", game: "poe1", message: "   " }), env)).status, 400);
+  assert.equal(rows.length, 1);
+});
+
 test("rejects invalid or oversized reports without writing", async () => {
   const { env, rows } = fixture();
   assert.equal((await worker.fetch(post({ ...example, game: "other" }), env)).status, 400);

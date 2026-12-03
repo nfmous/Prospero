@@ -26,13 +26,25 @@ async function collect(request, env) {
   if (new TextEncoder().encode(raw).length > 4096) return json({ error: "Report too large" }, 413);
   let report;
   try { report = JSON.parse(raw); } catch { return json({ error: "Invalid JSON" }, 400); }
+  const isFeedback = report?.kind === "feedback";
+  if (isFeedback) {
+    if (!validText(report.app_version, 30, true)
+      || !["poe1", "poe2"].includes(report.game)
+      || typeof report.message !== "string" || [...report.message].length > 512
+      || !report.message.trim()) return json({ error: "Invalid report fields" }, 400);
+    report = {
+      app_version: report.app_version, game: report.game,
+      item_name: "", item_base: "", modifier_group: "general",
+      modifier_text: report.message.trim(), selected_count: 0,
+    };
+  }
   if (!report || typeof report !== "object" || Array.isArray(report)
     || !validText(report.app_version, 30, true)
     || !["poe1", "poe2"].includes(report.game)
     || !validText(report.item_name, 120)
     || !validText(report.item_base, 120)
     || !validText(report.modifier_group, 30, true)
-    || !validText(report.modifier_text, 300, true)
+    || !validText(report.modifier_text, isFeedback ? 1024 : 300, true)
     || !Number.isInteger(report.selected_count) || report.selected_count < 0 || report.selected_count > 30) {
     return json({ error: "Invalid report fields" }, 400);
   }

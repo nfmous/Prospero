@@ -1,8 +1,8 @@
-# Modifier report collector
+# Problem report collector
 
-Prospero shows a **Report** button only beside a modifier that failed to match a trade filter. On first launch with this feature, the app asks whether modifier bug reports may be sent to the external collector. The choice is stored locally. Declining sends nothing and prompts again only when the user clicks Report; accepting permits one HTTPS POST per Report click. The app does not retry automatically or report other modifiers. The payload includes the reported modifier text and group, item name and base, PoE game, selected modifier count, and app version. It does not include webpage content, account names, trade links, full builds, local logs, or activity outside Prospero.
+Prospero has a small red **Report** button for general problem descriptions of up to 512 characters. It also shows a **Report** button beside a modifier that failed to match a trade filter. On first launch with this feature, the app asks whether reports may be sent to the external collector. The choice is stored locally. Declining sends nothing and prompts again only when the user clicks Report; accepting permits one HTTPS POST per Send report or modifier Report click. The app does not retry automatically. General reports include the message, selected PoE game, and app version. Modifier reports include the modifier text and group, item name and base, selected modifier count, PoE game, and app version. Neither report attaches webpage content, account names, trade links, full builds, local logs, or activity outside Prospero.
 
-The public Worker accepts reports into a D1 table. Only an administrator with `REPORTS_ADMIN_TOKEN` can download the complete `reports.csv` table. The CSV is generated from the table on demand, so concurrent reports cannot overwrite one another.
+The public Worker accepts both report types into the existing D1 table. General reports have `modifier_group=general`, their message in `modifier_text`, and blank item fields. Only an administrator with `REPORTS_ADMIN_TOKEN` can download the complete `reports.csv` table. The CSV is generated from the table on demand, so concurrent reports cannot overwrite one another.
 
 ## Deploy
 
