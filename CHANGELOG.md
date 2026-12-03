@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2 — 2026-12-02
+
+### Bugfix: dialogs over the trade browser
+
+- Keep Prospero's report consent, browser extension invitation, and browser chooser above the embedded trade page so their controls remain visible and clickable.
+- Center the extension invitation over Prospero. Show the report consent first when both prompts are due, then give the extension invitation its full 30 seconds on screen.
+- Close an unanswered extension invitation after 30 seconds. Save the choice when a browser is selected or **Don't show again** is clicked, so the invitation does not return on later launches. The browser chooser remains available from Settings.
+
 ## 0.5.1 — 2026-12-02
 
 ### Modifier matching and reports
