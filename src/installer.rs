@@ -1,14 +1,16 @@
 use std::{env,fs,path::{Path,PathBuf},process::Command};
 use base64::Engine;
 use tao::{dpi::{LogicalSize,PhysicalPosition,PhysicalSize},event::{Event,WindowEvent},event_loop::{ControlFlow,EventLoopBuilder},window::WindowBuilder};
+use tao::platform::windows::WindowExtWindows;
 use wry::{Rect,WebViewBuilder};
-use windows::{core::PCWSTR,Win32::{Foundation::CloseHandle,System::Threading::{OpenProcess,WaitForSingleObject,PROCESS_SYNCHRONIZE},UI::{Shell::ShellExecuteW,WindowsAndMessaging::{MessageBoxW,MB_ICONERROR,MB_ICONQUESTION,MB_OK,MB_YESNO,IDYES,SW_SHOWNORMAL}}}};
+use windows::{core::PCWSTR,Win32::{Foundation::{CloseHandle,HWND},System::Threading::{OpenProcess,WaitForSingleObject,PROCESS_SYNCHRONIZE},UI::{Shell::ShellExecuteW,WindowsAndMessaging::{MessageBoxW,MB_ICONERROR,MB_ICONQUESTION,MB_OK,MB_YESNO,IDYES,SW_SHOWNORMAL}}}};
+use crate::window_placement::{self,FloatingPosition};
 
 #[derive(Clone)]
 struct Choices {folder:String,start_menu:bool,startup:bool,appdata:String}
 enum InstallEvent {Browse,Install(Choices),Installed(Result<PathBuf,String>)}
 fn wide(value:&str)->Vec<u16>{value.encode_utf16().chain(Some(0)).collect()}
-fn alert(message:&str){let title=wide("Prospero installer");let message=wide(message);unsafe{MessageBoxW(None,PCWSTR(message.as_ptr()),PCWSTR(title.as_ptr()),MB_OK|MB_ICONERROR);}}
+fn alert(owner:Option<HWND>,message:&str){let title=wide("Prospero installer");let message=wide(message);unsafe{MessageBoxW(owner,PCWSTR(message.as_ptr()),PCWSTR(title.as_ptr()),MB_OK|MB_ICONERROR);}}
 fn running_prospero()->Result<Vec<(u32,PathBuf)>,String>{
     let script="Get-CimInstance Win32_Process -Filter \"Name = 'Prospero.exe'\" | ForEach-Object { if ($_.ExecutablePath -and $_.CommandLine -notmatch '--fallback-helper') { [Console]::WriteLine([string]$_.ProcessId + '|' + $_.ExecutablePath) } }";
     let output=Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",script]).output().map_err(|e|format!("Check running Prospero: {e}"))?;
@@ -20,12 +22,12 @@ fn running_prospero()->Result<Vec<(u32,PathBuf)>,String>{
         (pid!=std::process::id() && path.file_name().is_some_and(|name|name.eq_ignore_ascii_case("Prospero.exe"))).then_some((pid,path))
     }).collect())
 }
-fn close_running_prospero()->Result<bool,String>{
+fn close_running_prospero(owner:HWND)->Result<bool,String>{
     let running=running_prospero()?;
     if running.is_empty(){return Ok(true)}
     let title=wide("Prospero installer");
     let message=wide("Prospero is running. Close it and continue installation?\n\nThe app will exit before its files are replaced.");
-    if unsafe{MessageBoxW(None,PCWSTR(message.as_ptr()),PCWSTR(title.as_ptr()),MB_YESNO|MB_ICONQUESTION)}!=IDYES{return Ok(false)}
+    if unsafe{MessageBoxW(Some(owner),PCWSTR(message.as_ptr()),PCWSTR(title.as_ptr()),MB_YESNO|MB_ICONQUESTION)}!=IDYES{return Ok(false)}
     for (pid,exe) in running {
         let handle=unsafe{OpenProcess(PROCESS_SYNCHRONIZE,false,pid)}.map_err(|e|format!("Open running Prospero ({pid}): {e}"))?;
         let data=if exe.parent().is_some_and(|folder|folder.join(".prospero-installed").exists()){
@@ -45,9 +47,10 @@ fn close_running_prospero()->Result<bool,String>{
     Ok(true)
 }
 fn default_folder()->PathBuf {env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(||PathBuf::from(r"C:\Program Files")).join("Prospero")}
-fn browse_folder()->Option<String>{
-    let script="Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='Choose where to install Prospero'; if($d.ShowDialog() -eq 'OK'){$d.SelectedPath}";
-    let output=Command::new("powershell.exe").args(["-STA","-NoProfile","-NonInteractive","-Command",script]).output().ok()?;
+fn installer_position_path()->PathBuf {env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(env::temp_dir).join("Prospero").join("data").join("installer-window.json")}
+fn browse_folder(owner:HWND)->Option<String>{
+    let script="Add-Type -AssemblyName System.Windows.Forms; Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition 'using System; using System.Windows.Forms; public sealed class ProsperoDialogOwner : IWin32Window { public IntPtr Handle { get; set; } }'; $o=New-Object ProsperoDialogOwner; $o.Handle=[IntPtr]([long]$env:PROSPERO_OWNER_HWND); $d=New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='Choose where to install Prospero'; if($d.ShowDialog($o) -eq 'OK'){$d.SelectedPath}";
+    let output=Command::new("powershell.exe").args(["-STA","-NoProfile","-NonInteractive","-Command",script]).env("PROSPERO_OWNER_HWND",(owner.0 as isize).to_string()).output().ok()?;
     if !output.status.success(){return None}
     let path=String::from_utf8_lossy(&output.stdout).trim().to_string();
     (!path.is_empty()).then_some(path)
@@ -123,14 +126,18 @@ fn worker(payload:&str)->Result<(),String>{
 }
 pub fn handle_launch()->bool {
     let args:Vec<String>=env::args().collect();
-    if args.get(1).map(String::as_str)==Some("--install-worker") {let result=args.get(2).ok_or_else(||"Missing install settings".to_string()).and_then(|p|worker(p));if let Some(payload)=args.get(2){if let Ok(bytes)=base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload){if let Ok(data)=serde_json::from_slice::<serde_json::Value>(&bytes){if let Some(receipt)=data["receipt"].as_str(){let content=match &result{Ok(())=>"ok".to_string(),Err(e)=>format!("error:{e}")};let _=fs::write(receipt,content);}}}}if let Err(e)=result{alert(&e)}return true}
+    if args.get(1).map(String::as_str)==Some("--install-worker") {let result=args.get(2).ok_or_else(||"Missing install settings".to_string()).and_then(|p|worker(p));if let Some(payload)=args.get(2){if let Ok(bytes)=base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload){if let Ok(data)=serde_json::from_slice::<serde_json::Value>(&bytes){if let Some(receipt)=data["receipt"].as_str(){let content=match &result{Ok(())=>"ok".to_string(),Err(e)=>format!("error:{e}")};let _=fs::write(receipt,content);}}}}if let Err(e)=result{alert(None,&e)}return true}
     if args.get(1).map(String::as_str)==Some("--startup-delay") {std::thread::sleep(std::time::Duration::from_secs(15));return false}
     if args.get(1).map(String::as_str)==Some("--fallback-run") {return false}
     if cfg!(debug_assertions) && args.get(1).map(String::as_str)!=Some("--installer-preview"){return false}
     let Ok(exe)=env::current_exe() else{return false};
     if exe.with_file_name(".prospero-installed").exists() || exe.parent()==Some(default_folder().as_path()){return false}
     let event_loop=EventLoopBuilder::<InstallEvent>::with_user_event().build();
-    let window=WindowBuilder::new().with_title("Install Prospero").with_inner_size(LogicalSize::new(600.0,430.0)).with_resizable(false).build(&event_loop).expect("installer window");
+    let window=WindowBuilder::new().with_title("Install Prospero").with_inner_size(LogicalSize::new(600.0,430.0)).with_resizable(false).with_visible(false).build(&event_loop).expect("installer window");
+    let owner_bounds=window_placement::prospero_bounds(None);
+    let position_path=installer_position_path();let mut position=FloatingPosition::load(&position_path);
+    position.place(&window,&event_loop,owner_bounds);
+    let hwnd=HWND(window.hwnd() as _);
     let proxy=event_loop.create_proxy();
     let completion_proxy=event_loop.create_proxy();
     let appdata=env::var("APPDATA").unwrap_or_default();
@@ -138,12 +145,13 @@ pub fn handle_launch()->bool {
     let webview=WebViewBuilder::new().with_html(&page).with_bounds(Rect{position:PhysicalPosition::new(0,0).into(),size:PhysicalSize::new(size.width,size.height).into()})
         .with_ipc_handler(move |message|{let body=message.body();if body=="browse"{let _=proxy.send_event(InstallEvent::Browse);}else if let Some(json)=body.strip_prefix("install:"){if let Ok(value)=serde_json::from_str::<serde_json::Value>(json){let choices=Choices{folder:value["folder"].as_str().unwrap_or("").to_string(),start_menu:value["start_menu"].as_bool().unwrap_or(false),startup:value["startup"].as_bool().unwrap_or(false),appdata:appdata.clone()};let _=proxy.send_event(InstallEvent::Install(choices));}}})
         .build(&window).expect("installer webview");
+    window.set_visible(true);
     event_loop.run(move |event,_,flow|{*flow=ControlFlow::Wait;match event{
-        Event::UserEvent(InstallEvent::Browse)=>{if let Some(path)=browse_folder(){let script=format!("setFolder({})",serde_json::to_string(&path).unwrap());let _=webview.evaluate_script(&script);}},
-        Event::UserEvent(InstallEvent::Install(choices))=>{if !Path::new(&choices.folder).is_absolute(){alert("Choose a full installation folder path");}else if let Err(error)=close_running_prospero(){alert(&error)}else if running_prospero().is_ok_and(|running|running.is_empty()){match launch_worker(&choices){Err(e)=>alert(&e),Ok((receipt,target))=>{let proxy=completion_proxy.clone();std::thread::spawn(move||{let result=(||->Result<PathBuf,String>{for _ in 0..120{std::thread::sleep(std::time::Duration::from_millis(500));if let Ok(content)=fs::read_to_string(&receipt){let _=fs::remove_file(&receipt);return if content=="ok"{Ok(target)}else{Err(content.trim_start_matches("error:").to_string())}}}Err("Installation did not finish. Check the administrator prompt and try again.".into())})();let _=proxy.send_event(InstallEvent::Installed(result));});let _=webview.evaluate_script("document.getElementById('install').disabled=true;document.getElementById('install').textContent='Installing...'");}}}},
-        Event::UserEvent(InstallEvent::Installed(Ok(target)))=>{if let Err(e)=Command::new(target).spawn(){alert(&format!("Could not start Prospero: {e}"));}*flow=ControlFlow::Exit;},
-        Event::UserEvent(InstallEvent::Installed(Err(e)))=>{alert(&e);let _=webview.evaluate_script("document.getElementById('install').disabled=false;document.getElementById('install').textContent='Install Prospero'");},
-        Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>*flow=ControlFlow::Exit,
+        Event::UserEvent(InstallEvent::Browse)=>{if let Some(path)=browse_folder(hwnd){let script=format!("setFolder({})",serde_json::to_string(&path).unwrap());let _=webview.evaluate_script(&script);}},
+        Event::UserEvent(InstallEvent::Install(choices))=>{if !Path::new(&choices.folder).is_absolute(){alert(Some(hwnd),"Choose a full installation folder path");}else if let Err(error)=close_running_prospero(hwnd){alert(Some(hwnd),&error)}else if running_prospero().is_ok_and(|running|running.is_empty()){match launch_worker(&choices){Err(e)=>alert(Some(hwnd),&e),Ok((receipt,target))=>{let proxy=completion_proxy.clone();std::thread::spawn(move||{let result=(||->Result<PathBuf,String>{for _ in 0..120{std::thread::sleep(std::time::Duration::from_millis(500));if let Ok(content)=fs::read_to_string(&receipt){let _=fs::remove_file(&receipt);return if content=="ok"{Ok(target)}else{Err(content.trim_start_matches("error:").to_string())}}}Err("Installation did not finish. Check the administrator prompt and try again.".into())})();let _=proxy.send_event(InstallEvent::Installed(result));});let _=webview.evaluate_script("document.getElementById('install').disabled=true;document.getElementById('install').textContent='Installing...'");}}}},
+        Event::UserEvent(InstallEvent::Installed(Ok(target)))=>{position.save(&position_path,&window,owner_bounds);if let Err(e)=Command::new(target).spawn(){alert(Some(hwnd),&format!("Could not start Prospero: {e}"));}*flow=ControlFlow::Exit;},
+        Event::UserEvent(InstallEvent::Installed(Err(e)))=>{alert(Some(hwnd),&e);let _=webview.evaluate_script("document.getElementById('install').disabled=false;document.getElementById('install').textContent='Install Prospero'");},
+        Event::WindowEvent{event:WindowEvent::CloseRequested,..}=>{position.save(&position_path,&window,owner_bounds);*flow=ControlFlow::Exit},
         _=>{}
     }});
 }

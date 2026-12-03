@@ -48,6 +48,19 @@ fn core_stat(line:&str)->bool{
 fn item_core_stats(raw:&str)->Vec<String>{
     raw.lines().map(str::trim).filter(|line|core_stat(line)).take(12).map(str::to_string).collect()
 }
+fn split_known_mod(line:&str)->Option<(&str,&str)>{
+    let marker=" nearby Enemies have ";
+    let index=line.find(marker)?;
+    let mut first=line[..index].trim();
+    while first.starts_with('{'){first=first.split_once('}')?.1.trim_start()}
+    if first!="Gain Accuracy Rating equal to your Strength"{return None}
+    Some((&line[..index],line[index+1..].trim()))
+}
+fn wrapped_mod_line(previous:&str,line:&str)->bool{
+    if previous.ends_with("Melee")&&line.starts_with("Physical Damage per "){return true}
+    if !line.chars().next().is_some_and(char::is_lowercase){return false}
+    [" a"," an"," the"," of"," to"," for"," with"," per"," and"," or"," at"," on"," in"," by"].iter().any(|ending|previous.ends_with(ending))
+}
 fn item_icon(game:&str,title:&str,base:&str)->Option<String>{
     if game!="poe1"{return None}
     static ICONS:OnceLock<Value>=OnceLock::new();
@@ -67,7 +80,8 @@ fn clean_mods<'a>(lines:impl IntoIterator<Item=&'a str>)->Vec<String>{
     for line in lines {
         let line=line.trim();
         if is_item_metadata(line){continue}
-        if line.chars().next().is_some_and(char::is_lowercase) && !result.is_empty(){result.last_mut().unwrap().push(' ');result.last_mut().unwrap().push_str(line);}
+        if result.last().is_some_and(|previous|wrapped_mod_line(previous,line)){result.last_mut().unwrap().push(' ');result.last_mut().unwrap().push_str(line);continue}
+        if let Some((first,second))=split_known_mod(line){for part in [first,second]{if result.len()<30{result.push(part.to_string())}}}
         else if result.len()<30{result.push(line.to_string());}
     }
     result
@@ -77,14 +91,17 @@ fn is_item_metadata(line:&str)->bool{
 }
 fn item_mod_groups(raw:&str)->Vec<String>{
     let mut groups=Vec::new();let mut implicits=0usize;
+    let mut previous=String::new();
     let lines:Vec<_>=raw.lines().map(str::trim).filter(|line|!line.is_empty()).collect();
     let skip=if lines.first().is_some_and(|line|line.starts_with("Rarity: ")){if lines.get(1)==lines.get(2){2}else{3}}else{0};
     for line in lines.into_iter().skip(skip){
         if let Some(count)=line.strip_prefix("Implicits:"){implicits=count.trim().parse().unwrap_or(0);continue}
         if is_item_metadata(line){continue}
-        if line.chars().next().is_some_and(char::is_lowercase)&&!groups.is_empty(){continue}
+        if !previous.is_empty()&&wrapped_mod_line(&previous,line){previous.push(' ');previous.push_str(line);continue}
         let group=if line.starts_with("{crafted}"){"crafted"}else if line.starts_with("{fractured}"){"fractured"}else if line.starts_with("{enchant}"){"enchant"}else if implicits>0{"implicit"}else{"explicit"};
-        groups.push(group.into());if implicits>0{implicits-=1}
+        let count=if split_known_mod(line).is_some(){2}else{1};
+        for _ in 0..count {groups.push(group.into());if implicits>0{implicits-=1}}
+        previous=line.to_string();
         if groups.len()>=30{break}
     }
     groups
@@ -94,7 +111,20 @@ pub fn normalize_item_mods(item:&mut Value){
     let old:Vec<String>=old.iter().filter_map(Value::as_str).map(str::to_string).collect();
     if item.get("core_stats").and_then(Value::as_array).is_none(){item["core_stats"]=json!(item_core_stats(&old.join("\n")));}
     let cleaned=clean_mods(old.iter().map(String::as_str));
-    if old!=cleaned {item["mods"]=json!(cleaned);item["mod_groups"]=json!([]);item["selected_mods"]=json!([]);item["reviewed"]=json!(false);}
+    if old!=cleaned {
+        let mut used=std::collections::HashSet::new();
+        let mapping:HashMap<usize,usize>=old.iter().enumerate().filter_map(|(old_index,line)|{
+            let new_index=cleaned.iter().enumerate().find(|(index,cleaned_line)|!used.contains(index)&&*cleaned_line==line).map(|(index,_)|index)?;
+            used.insert(new_index);Some((old_index,new_index))
+        }).collect();
+        let previous_groups=item["mod_groups"].as_array().cloned().unwrap_or_default();
+        let mut groups=vec!["explicit".to_string();cleaned.len()];
+        for (old_index,new_index) in &mapping {if let Some(group)=previous_groups.get(*old_index).and_then(Value::as_str).or_else(||tagged_mod_group(&old[*old_index])){groups[*new_index]=group.to_string()}}
+        let previous_selected:Vec<usize>=item["selected_mods"].as_array().into_iter().flatten().filter_map(Value::as_u64).filter_map(|index|usize::try_from(index).ok()).collect();
+        let selected:Vec<usize>=previous_selected.iter().filter_map(|index|mapping.get(index).copied()).collect();
+        if selected.len()!=previous_selected.len(){item["reviewed"]=json!(false)}
+        item["mods"]=json!(cleaned);item["mod_groups"]=json!(groups);item["selected_mods"]=json!(selected);
+    }
     enrich_item_view(item);
 }
 fn trade_stats(game:&str)->Vec<(String,String)>{
@@ -172,11 +202,16 @@ fn tagged_mod_group(line:&str)->Option<&'static str>{
 }
 fn template_value(line:&str,template:&str)->Option<f64>{
     let line=stat_line(line)?;
+    template_value_normalized(&line,template)
+}
+fn template_value_normalized(line:&str,template:&str)->Option<f64>{
     let template:String=template.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase).collect();
     let mut source=line.chars().peekable();
     let mut first=None;
     let mut slots=0;
-    for character in template.chars(){
+    let mut characters=template.chars().peekable();
+    while let Some(character)=characters.next(){
+        if character=='+'&&characters.peek()==Some(&'#'){continue}
         if character!='#'{if source.next()!=Some(character){return None}continue}
         slots+=1;
         let mut value=String::new();
@@ -193,10 +228,32 @@ fn template_value(line:&str,template:&str)->Option<f64>{
     let value=first.unwrap_or(0.0);
     // Trade's numeric filter is a single scalar. A two-number displayed range
     // cannot safely be reduced to its first number, so retain the stat ID only.
-    Some(if slots==1&&value>0.0{(value*0.8*10.0).floor()/10.0}else{0.0})
+    Some(if slots!=1{0.0}else if value>0.0{(value*0.8*10.0).floor()/10.0}else if value<0.0{(value*0.8*10.0).ceil()/10.0}else{0.0})
+}
+fn negative_word_variant(line:&str,from:&str,to:&str)->Option<String>{
+    let number=line.strip_suffix(from)?.strip_suffix('%')?.trim_start_matches('+');
+    if number.is_empty()||!number.chars().all(|c|c.is_ascii_digit()||c=='.'){return None}
+    Some(format!("-{number}%{to}"))
+}
+fn matching_stats_for_base(line:&str,stats:&[(String,String)],base:Option<&str>)->Vec<(String,f64)>{
+    let Some(normalized)=stat_line(line) else{return Vec::new()};
+    let mut variants=vec![normalized.clone()];
+    if normalized.starts_with("grantslevel")&&normalized.ends_with("skill"){variants.push(normalized.trim_end_matches("skill").to_string())}
+    if normalized.starts_with("nearbyenemieshave"){variants.push(normalized.replacen("nearbyenemieshave","enemieswithin6metreshave",1))}
+    if let Some(alias)=negative_word_variant(&normalized,"reducedmovementspeed","increasedmovementspeed"){variants.push(alias)}
+    if base.is_some_and(|base|base.to_ascii_lowercase().contains("flask")){
+        if let Some(alias)=negative_word_variant(&normalized,"reducedduration","increasedduration"){variants.push(alias)}
+        if let Some(alias)=negative_word_variant(&normalized,"lessduration","moreduration"){variants.push(alias)}
+    }
+    if base.is_some_and(|base|{let base=base.to_ascii_lowercase();base.contains("shield")||base.contains("buckler")})&&normalized.ends_with("%chancetoblock"){
+        variants.push(format!("{normalized}(shields)"));
+    }
+    let mut found=Vec::new();let mut seen=std::collections::HashSet::new();
+    for variant in variants {for (text,id) in stats {if let Some(bound)=template_value_normalized(&variant,text){if seen.insert(id.as_str()){found.push((id.clone(),bound))}}}}
+    found
 }
 fn matching_stats(line:&str,stats:&[(String,String)])->Vec<(String,f64)>{
-    stats.iter().filter_map(|(text,id)|template_value(line,text).map(|min|(id.clone(),min))).collect()
+    matching_stats_for_base(line,stats,None)
 }
 fn match_stat(line:&str,stats:&[(String,String)])->Option<(String,f64)>{
     matching_stats(line,stats).into_iter().next()
@@ -204,11 +261,11 @@ fn match_stat(line:&str,stats:&[(String,String)])->Option<(String,f64)>{
 fn search_url(game:&str,league:&str,rarity:&str,name:&str,base:&str,mods:&[String],groups:&[String],stats:&[(String,String)])->Result<(String,usize),String>{
     let mut filters=Vec::new();
     for (index,line) in mods.iter().enumerate(){
-        let candidates=matching_stats(line,stats);
+        let candidates=matching_stats_for_base(line,stats,Some(base));
         let preferred=groups.get(index).map(String::as_str).unwrap_or("explicit");
         let chosen=candidates.iter().find(|(id,_)|id.starts_with(&format!("{preferred}."))&&!filters.iter().any(|v:&Value|v["id"]==*id))
             .or_else(||candidates.iter().find(|(id,_)|!filters.iter().any(|v:&Value|v["id"]==*id)));
-        if let Some((id,min))=chosen {filters.push(if *min>0.0{json!({"id":id,"value":{"min":min}})}else{json!({"id":id})});}
+        if let Some((id,min))=chosen {filters.push(stat_filter(id,*min));}
         if filters.len()==4{break}
     }
     let matched_mods=filters.len();
@@ -230,16 +287,21 @@ fn search_url_from_filters(game:&str,league:&str,rarity:&str,name:&str,base:&str
     Ok(url.to_string())
 }
 pub struct ModifierSelectionError { pub message:String, pub unmatched:Vec<usize> }
+fn stat_filter(id:&str,bound:f64)->Value{
+    if bound>0.0{json!({"id":id,"value":{"min":bound}})}
+    else if bound<0.0{json!({"id":id,"value":{"max":bound}})}
+    else{json!({"id":id})}
+}
 fn selected_filters(item:&Value,selected:&[usize],stats:&[(String,String)])->(Vec<Value>,Vec<usize>){
     let mut seen=std::collections::HashSet::new();let mut filters=Vec::new();let mut unmatched=Vec::new();
     for index in selected {
         let Some(line)=item["mods"].get(*index).and_then(Value::as_str) else{unmatched.push(*index);continue};
-        let candidates=matching_stats(line,stats);
+        let candidates=matching_stats_for_base(line,stats,item["base"].as_str());
         let pattern=stat_pattern(line).map(|(pattern,_)|pattern);
         let duplicated=pattern.as_ref().is_some_and(|pattern|selected.iter().filter(|other|item["mods"].get(**other).and_then(Value::as_str).and_then(stat_pattern).is_some_and(|(other,_)|other==*pattern)).count()>1);
         let preferred=item["mod_groups"].get(*index).and_then(Value::as_str).or_else(||tagged_mod_group(line)).unwrap_or(if duplicated{"implicit"}else{"explicit"});
         let chosen=candidates.iter().find(|(id,_)|id.starts_with(&format!("{preferred}."))&&!seen.contains(id)).or_else(||candidates.iter().find(|(id,_)|!seen.contains(id)));
-        if let Some((id,min))=chosen {seen.insert(id.clone());filters.push(if *min>0.0{json!({"id":id,"value":{"min":min}})}else{json!({"id":id})});}
+        if let Some((id,min))=chosen {seen.insert(id.clone());filters.push(stat_filter(id,*min));}
         else{unmatched.push(*index)}
     }
     (filters,unmatched)
@@ -399,7 +461,7 @@ pub fn regenerate(items:&mut [Value])->usize{
         assert_eq!(template_value("Every 16 seconds you gain Elemental Overload for 8 seconds","Every 16 seconds you gain Elemental Overload for 8 seconds"),Some(0.0));
         assert_eq!(template_value("Every 15 seconds you gain Elemental Overload for 8 seconds","Every 16 seconds you gain Elemental Overload for 8 seconds"),None);
         assert_eq!(template_value("25% chance to Unnerve Enemies for 4 seconds on Hit","#% chance to Unnerve Enemies for 4 seconds on Hit"),Some(20.0));
-        assert_eq!(template_value("-7 to Total Mana Cost","# to Total Mana Cost"),Some(0.0));
+        assert_eq!(template_value("-7 to Total Mana Cost","# to Total Mana Cost"),Some(-5.6));
         assert_eq!(template_value("+1,234 to maximum Life","+# to maximum Life"),Some(987.2));
     }
     #[test] fn strips_item_metadata_without_losing_group_alignment(){
@@ -457,5 +519,48 @@ pub fn regenerate(items:&mut [Value])->usize{
         let code=url.rsplit('/').next().unwrap();let bytes=URL_SAFE_NO_PAD.decode(code).unwrap();let mut decoder=GzDecoder::new(bytes.as_slice());let mut query=String::new();decoder.read_to_string(&mut query).unwrap();
         let query:Value=serde_json::from_str(&query).unwrap();
         assert_eq!(query["type"],"Leather Belt");assert!(query.get("name").is_none());assert!(query["stats"][0]["filters"].as_array().unwrap().is_empty());
+    }
+    #[test] fn separates_nearby_stat_and_joins_wrapped_strength_stat(){
+        let raw="Rarity: UNIQUE\nTest Item\nTest Shield\nGain Accuracy Rating equal to your Strength\nnearby Enemies have -12% to Chaos Resistance\nStrength's Damage Bonus instead grants 3% increased Melee\nPhysical Damage per 10 Strength";
+        let (_,_,_,mods)=item_details(raw).unwrap();
+        assert_eq!(mods,["Gain Accuracy Rating equal to your Strength","nearby Enemies have -12% to Chaos Resistance","Strength's Damage Bonus instead grants 3% increased Melee Physical Damage per 10 Strength"]);
+        assert_eq!(item_mod_groups(raw),["explicit","explicit","explicit"]);
+        assert_eq!(clean_mods(["Gain Accuracy Rating equal to your Strength nearby Enemies have -12% to Chaos Resistance"]),mods[..2]);
+    }
+    #[test] fn saved_item_cleanup_keeps_unaffected_selections(){
+        let mut item=json!({"game":"poe1","base":"Titanium Spirit Shield","title":"Test Shield","mods":["Armour: 300","+4% chance to block","Gain Accuracy Rating equal to your Strength nearby Enemies have -12% to Chaos Resistance"],"mod_groups":["explicit","implicit","explicit"],"selected_mods":[1],"reviewed":true});
+        normalize_item_mods(&mut item);
+        assert_eq!(item["mods"],json!(["+4% chance to block","Gain Accuracy Rating equal to your Strength","nearby Enemies have -12% to Chaos Resistance"]));
+        assert_eq!(item["mod_groups"],json!(["implicit","explicit","explicit"]));
+        assert_eq!(item["selected_mods"],json!([0]));
+        assert_eq!(item["reviewed"],true);
+    }
+    #[test] fn matches_renamed_and_signed_trade_modifiers(){
+        let stats=vec![
+            ("+#% Chance to Block (Shields)".into(),"explicit.stat_4253454700".into()),
+            ("Gain Accuracy Rating equal to your Strength".into(),"explicit.stat_1575519214".into()),
+            ("Enemies within 6 metres have +#% to Chaos Resistance".into(),"explicit.stat_1902595112".into()),
+            ("Strength's Damage Bonus instead grants 3% increased Melee Physical Damage per 10 Strength".into(),"explicit.stat_1531241759".into()),
+            ("Grants Level # Aspect of the Crab".into(),"explicit.effect_3385179923".into()),
+            ("#% increased Movement Speed".into(),"explicit.stat_2250533757".into()),
+            ("#% increased Duration".into(),"explicit.stat_1256719186".into()),
+            ("#% more Duration".into(),"explicit.stat_1506355899".into()),
+        ];
+        let shield=json!({"base":"Titanium Spirit Shield","mods":["+4% chance to block","Gain Accuracy Rating equal to your Strength","nearby Enemies have -12% to Chaos Resistance","Strength's Damage Bonus instead grants 3% increased Melee Physical Damage per 10 Strength","Grants Level 30 Aspect of the Crab Skill"]});
+        let (filters,unmatched)=selected_filters(&shield,&[0,1,2,3,4],&stats);
+        assert!(unmatched.is_empty());
+        assert_eq!(filters.iter().map(|filter|filter["id"].as_str().unwrap()).collect::<Vec<_>>(),["explicit.stat_4253454700","explicit.stat_1575519214","explicit.stat_1902595112","explicit.stat_1531241759","explicit.effect_3385179923"]);
+        assert_eq!(filters[0]["value"]["min"],3.2);
+        assert_eq!(filters[2]["value"]["max"],-9.6);
+        assert_eq!(filters[4]["value"]["min"],24.0);
+        let wrong_base=json!({"base":"Leather Belt","mods":["+4% chance to block"]});
+        assert_eq!(selected_filters(&wrong_base,&[0],&stats).1,[0]);
+        let flask=json!({"base":"Granite Flask","mods":["10% reduced Movement Speed","25% reduced Duration","34% reduced Duration","48% less Duration"]});
+        let (filters,unmatched)=selected_filters(&flask,&[0,1,2,3],&stats);
+        assert_eq!(unmatched,[2]);
+        assert_eq!(filters[0]["id"],"explicit.stat_2250533757");assert_eq!(filters[0]["value"]["max"],-8.0);
+        assert_eq!(filters[1]["id"],"explicit.stat_1256719186");assert_eq!(filters[1]["value"]["max"],-20.0);
+        assert_eq!(filters[2]["id"],"explicit.stat_1506355899");assert_eq!(filters[2]["value"]["max"],-38.4);
+        assert_eq!(matching_stats_for_base("34% reduced Duration",&stats,Some("Granite Flask"))[0].1,-27.2);
     }
 }

@@ -54,6 +54,11 @@ impl WindowState {
             }
             builder=builder.with_inner_size(PhysicalSize::new(bounds.width,bounds.height))
                 .with_position(PhysicalPosition::new(bounds.x,bounds.y));
+        }else if let Some(monitor)=target.primary_monitor().or_else(||target.available_monitors().next()){
+            let p=monitor.position();let s=monitor.size();
+            builder=builder.with_position(PhysicalPosition::new(
+                p.x+(s.width as i32-1280)/2,
+                p.y+(s.height as i32-800)/2));
         }
         builder.with_maximized(self.main_maximized)
     }

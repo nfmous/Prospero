@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.1 — 2026-12-02
+
+### Modifier matching and reports
+
+- Improved matching for block chance, nearby enemy resistance, Strength-based damage and accuracy wording, Aspect of the Crab, flask movement speed, and reduced or less flask duration. Wrapped PoB modifier lines are joined before matching, and trade stats with different signed wording can still be found.
+- Added an inline **Report** button beside a modifier that Shopping cannot match. Each click sends one report to the Prospero collector; successful buttons show **Sent**, while failures show the reason and can be retried. Reporting never retries automatically.
+- Added a Cloudflare Worker and D1 report table with one row per accepted click and an administrator-protected CSV export. Reports contain the modifier text and group, item name and base, PoE game, selected modifier count, and app version. They exclude webpage content, account names, trade links, full builds, local logs, and activity outside Prospero.
+- On the first launch with reporting, Prospero asks whether the user allows sending reports to the external collector. The answer is saved locally. Declining sends nothing; the prompt reappears only if the user later clicks **Report**. Allowing reports does not send anything until a Report click.
+
+### Window placement
+
+- A first-time main window opens centered on the primary monitor. Settings continues to restore its saved position relative to Prospero.
+- Installer and updater windows open centered over Prospero when it is available, then remember their positions for later runs. They are placed before becoming visible, avoiding a flash at Windows' default location. If Prospero is unavailable, they restore their saved screen position or start centered on the primary monitor.
+- Installer and updater dialogs are owned by their respective windows so they open with them. The installer folder picker is owned by the installer. The updater remains in Windows' topmost layer and raises itself when focused.
+
+The release remains a single `Prospero.exe` with the updater embedded. The report collector is hosted separately and requires no setup by end users.
+
 ## 0.5.0 — 2026-12-02
 
 ### Shopping lists in the release build

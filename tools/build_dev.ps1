@@ -11,6 +11,8 @@ if ($Check) {
         node (Join-Path $PSScriptRoot $script)
         if ($LASTEXITCODE -ne 0) { throw "$script failed" }
     }
+    node --test (Join-Path $root 'reporting\worker.test.mjs')
+    if ($LASTEXITCODE -ne 0) { throw 'Modifier report collector tests failed' }
 }
 
 cargo build --offline --bin prospero

@@ -8,6 +8,7 @@ use base64::Engine;
 use sha2::{Digest,Sha256};
 use windows::{core::PCWSTR, Win32::{Foundation::{CloseHandle,HWND}, System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE}, UI::{Shell::ShellExecuteW,WindowsAndMessaging::{MessageBoxW,SetForegroundWindow,SetWindowPos,HWND_TOPMOST,SWP_NOMOVE,SWP_NOSIZE,SWP_SHOWWINDOW, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,SW_SHOWNORMAL}}}};
 #[path="versioned_backup.rs"] mod versioned_backup;
+#[path="window_placement.rs"] mod window_placement;
 
 fn wide(value: &str) -> Vec<u16> { value.encode_utf16().chain(Some(0)).collect() }
 fn message(owner:Option<HWND>, title: &str, body: &str, flags: windows::Win32::UI::WindowsAndMessaging::MESSAGEBOX_STYLE) -> i32 {
@@ -108,12 +109,20 @@ fn restart_prospero(exe:&Path)->Result<(),String>{
     std::process::Command::new(exe).current_dir(exe.parent().ok_or("Missing install folder")?).spawn().map_err(|e|format!("Update installed, but Prospero could not restart: {e}"))?;
     Ok(())
 }
+fn updater_position_path(exe:&Path)->PathBuf {
+    let data=if exe.with_file_name(".prospero-installed").exists(){env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(env::temp_dir).join("Prospero").join("data")}
+        else{exe.parent().unwrap_or_else(||Path::new(".")).join("data")};
+    data.join("updater-window.json")
+}
 fn show_update(pid:u32,exe:PathBuf,signal:PathBuf,current:String,url:String,expected_size:u64,expected_digest:Option<String>,receipt:Option<PathBuf>,client:reqwest::blocking::Client,prompt:Option<UpdatePrompt>) -> Result<(),String> {
     let event_loop=EventLoopBuilder::<UpdateEvent>::with_user_event().build();
     let asks_user=prompt.is_some();
     let height=if asks_user{600.0}else{390.0};
     let width=if asks_user{550.0}else{420.0};
-    let window=WindowBuilder::new().with_title("Prospero updater").with_always_on_top(true).with_inner_size(LogicalSize::new(width,height)).with_resizable(false).build(&event_loop).map_err(|e|e.to_string())?;
+    let window=WindowBuilder::new().with_title("Prospero updater").with_always_on_top(true).with_visible(false).with_inner_size(LogicalSize::new(width,height)).with_resizable(false).build(&event_loop).map_err(|e|e.to_string())?;
+    let owner_bounds=window_placement::prospero_bounds(Some(pid));
+    let position_path=updater_position_path(&exe);let mut position=window_placement::FloatingPosition::load(&position_path);
+    position.place(&window,&event_loop,owner_bounds);
     let profile_name=if asks_user{"UpdaterPromptWebView2"}else{"UpdaterWebView2"};
     let profile=env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(env::temp_dir).join("Prospero").join(profile_name);
     fs::create_dir_all(&profile).map_err(|e|format!("Create updater browser data folder {}: {e}",profile.display()))?;
@@ -129,6 +138,7 @@ fn show_update(pid:u32,exe:PathBuf,signal:PathBuf,current:String,url:String,expe
         let _=input_proxy.send_event(event);
     }).build(&window).map_err(|e|e.to_string())?;
     let hwnd=HWND(window.hwnd() as _);
+    window.set_visible(true);
     unsafe{let _=SetWindowPos(hwnd,Some(HWND_TOPMOST),0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);let _=SetForegroundWindow(hwnd);}
     let proxy=event_loop.create_proxy();
     let close_proxy=proxy.clone();
@@ -172,13 +182,14 @@ fn show_update(pid:u32,exe:PathBuf,signal:PathBuf,current:String,url:String,expe
                 let _=proxy.send_event(UpdateEvent::Finished(result));
             });
         },
-        Event::UserEvent(UpdateEvent::Later) if !started=>*flow=ControlFlow::Exit,
+        Event::UserEvent(UpdateEvent::Later) if !started=>{position.save(&position_path,&window,owner_bounds);*flow=ControlFlow::Exit},
         Event::UserEvent(UpdateEvent::Progress(p,s))=>{let script=format!("progress({p},{})",serde_json::to_string(&s).unwrap());let _=webview.evaluate_script(&script);},
-        Event::UserEvent(UpdateEvent::ElevatedStarted)=>window.set_visible(false),
+        Event::UserEvent(UpdateEvent::ElevatedStarted)=>{position.save(&position_path,&window,owner_bounds);window.set_visible(false)},
         Event::UserEvent(UpdateEvent::Finished(Ok(())))=>{finished=true;let _=webview.evaluate_script("progress(100,'Prospero is ready!')");let proxy=close_proxy.clone();thread::spawn(move || {thread::sleep(Duration::from_secs(3));let _=proxy.send_event(UpdateEvent::Close);});},
-        Event::UserEvent(UpdateEvent::Finished(Err(e)))=>{finished=true;window.set_visible(false);error(&e);*flow=ControlFlow::Exit;},
-        Event::UserEvent(UpdateEvent::Close)=>*flow=ControlFlow::Exit,
-        Event::WindowEvent{event:WindowEvent::CloseRequested,..} if !started||finished=>*flow=ControlFlow::Exit,
+        Event::UserEvent(UpdateEvent::Finished(Err(e)))=>{finished=true;position.save(&position_path,&window,owner_bounds);message(Some(hwnd),"Prospero updater",&e,MB_OK|MB_ICONERROR);*flow=ControlFlow::Exit;},
+        Event::UserEvent(UpdateEvent::Close)=>{position.save(&position_path,&window,owner_bounds);*flow=ControlFlow::Exit},
+        Event::WindowEvent{event:WindowEvent::CloseRequested,..} if !started||finished=>{position.save(&position_path,&window,owner_bounds);*flow=ControlFlow::Exit},
+        Event::WindowEvent{event:WindowEvent::Focused(true),..}=>unsafe{let _=SetWindowPos(hwnd,Some(HWND_TOPMOST),0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);},
         _=>{}
     }});
 }

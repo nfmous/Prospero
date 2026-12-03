@@ -3,3 +3,6 @@
 /dev/
 /.prospero-profile/
 /sounds/favorites.json
+/reporting/wrangler.jsonc
+/reporting/.wrangler/
+/reporting/.dev.vars*
