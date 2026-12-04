@@ -37,7 +37,7 @@ fn at_least(value:&Value)->Option<String>{
     if !min.is_finite()||min<0.0||min>999.0{return None}
     let min=min.ceil() as u32;
     let tail=if min<10 {format!("[{min}-9]|[1-9].|\\d..")}
-        else if min<100 {let tens=min/10;let ones=min%10;if ones==0{format!("[{tens}-9].|\\d..")}else if tens==9{format!("9[{ones}-9]|\\d..")}else{format!("{tens}[{ones}-9]|[{}-9].|\\d..",tens+1)}}
+        else if min<100 {let tens=min/10;let ones=min%10;if ones==0&&tens==9{"9.|\\d..".into()}else if ones==0{format!("[{tens}-9].|\\d..")}else if tens==9{format!("9[{ones}-9]|\\d..")}else{format!("{tens}[{ones}-9]|[{}-9].|\\d..",tens+1)}}
         else if min==100{"\\d..".into()}
         else {let hundreds=min/100;let rem=min%100;let higher=if hundreds<9{format!("|[{}-9]..",hundreds+1)}else{String::new()};if rem==0{format!("[{hundreds}-9]..")}else{let two=at_least(&serde_json::json!({"min":rem}))?;let two=two.trim_start_matches('(').trim_end_matches(')').replace("|\\d..","");format!("{hundreds}({two}){higher}")}};
     Some(format!("({tail})"))
@@ -48,10 +48,25 @@ fn filter_pattern(value:&Value,prefix:&str,suffix:&str)->Option<String>{
     Some(format!("\"{prefix}.*{number}{suffix}\""))
 }
 
-fn printable_stat(text:&str)->Option<String>{
-    if text.contains('#')||text.contains('\n')||text.contains('"'){return None}
+fn printable_stat(id:&str,text:&str,stats:&HashMap<String,String>)->Option<String>{
+    if text.contains('\n')||text.contains('"'){return None}
     let text=text.trim();if text.len()<6{return None}
-    Some(regex_escape(text))
+    let words:Vec<&str>=text.split_whitespace().collect();
+    let mut shortest:Option<&str>=None;
+    const GENERIC:&[&str]=&["area","is","are","contains","monsters","monster","rare","cannot","can","be","from","by","the","of","in","to","and","with","for","on","a","an"];
+    for start in 0..words.len(){
+        for end in start+1..=words.len(){
+            if !words[start..end].iter().any(|word|!GENERIC.contains(&word.to_ascii_lowercase().as_str())){continue}
+            let fragment=words[start..end].join(" ");
+            if fragment.len()<5||fragment.contains('#')||shortest.is_some_and(|best|fragment.len()>=best.len()){continue}
+            let Some(offset)=text.find(&fragment) else{continue};
+            let Some(found)=text.get(offset..offset+fragment.len()) else{continue};
+            if stats.iter().all(|(other_id,other)|other_id==id||!other.to_ascii_lowercase().contains(&found.to_ascii_lowercase())){
+                shortest=Some(found);
+            }
+        }
+    }
+    shortest.map(regex_escape)
 }
 
 fn regex_escape(text:&str)->String{
@@ -60,6 +75,8 @@ fn regex_escape(text:&str)->String{
 
 fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{
     let mut candidates:Vec<Option<String>>=Vec::new();
+    let mut excluded:Vec<String>=Vec::new();
+    let mut counted:Vec<Option<String>>=Vec::new();
     let map=&query["filters"]["map_filters"]["filters"];
     for (key,prefix,suffix) in [("map_iir","m rar","%"),("map_iiq","m quant","%"),("map_packsize","ck size:","%"),("map_tier","map tier:","")]{
         if let Some(value)=map.get(key){candidates.push(filter_pattern(value,prefix,suffix))}
@@ -82,14 +99,23 @@ fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{
     }
     for group in query["stats"].as_array().into_iter().flatten(){
         let kind=group["type"].as_str().unwrap_or("");
+        if kind=="count"{
+            if group["value"]["min"].as_u64()==Some(1)&&group["value"]["max"].is_null(){
+                let parts:Vec<_>=group["filters"].as_array().into_iter().flatten().filter(|filter|filter["disabled"]!=true)
+                    .filter_map(|filter|{let id=filter["id"].as_str()?;printable_stat(id,stats.get(id)?,stats)}).collect();
+                counted.push(if parts.is_empty(){None}else{Some(format!("\"{}\"",parts.join("|")))});
+            }else{counted.push(None)}
+            continue;
+        }
         for filter in group["filters"].as_array().into_iter().flatten().filter(|filter|filter["disabled"]!=true){
             let Some(id)=filter["id"].as_str() else{candidates.push(None);continue};
             if kind=="and"&&matches!(id,"pseudo.pseudo_map_more_currency_drops"|"pseudo.pseudo_map_more_maps_drops"){continue}
-            let term=if matches!(kind,"and"|"not")&&filter.get("value").is_none(){stats.get(id).and_then(|text|printable_stat(text)).map(|pattern|format!("{}\"{pattern}\"",if kind=="not"{"!"}else{""}))}
+            let term=if matches!(kind,"and"|"not")&&filter.get("value").is_none(){stats.get(id).and_then(|text|printable_stat(id,text,stats)).map(|pattern|format!("\"{pattern}\""))}
                 else{None};
-            candidates.push(term);
+            if kind=="not"{if let Some(pattern)=term{let pattern=pattern.trim_matches('"').to_string();if !excluded.contains(&pattern){excluded.push(pattern)}}else{candidates.push(None)}}else{candidates.push(term)}
         }
     }
+    candidates.extend(counted);
     let mut output=String::new();let mut used=0;let mut omitted=0;
     for (filters,recognized) in [
         (map,&["map_iir","map_iiq","map_packsize","map_tier","area_level"][..]),
@@ -100,6 +126,12 @@ fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{
         if let Some(entries)=filters.as_object(){for (key,value) in entries{if !recognized.contains(&key.as_str())&&value.as_object().is_some_and(|fields|fields.values().any(|field|!field.is_null())){omitted+=1}}}
     }
     for candidate in candidates{if let Some(candidate)=candidate{if output.len()+candidate.len()+usize::from(!output.is_empty())<=250{if !output.is_empty(){output.push(' ')}output.push_str(&candidate);used+=1}else{omitted+=1}}else{omitted+=1}}
+    let mut included=Vec::new();
+    for pattern in excluded{
+        let length=output.len()+usize::from(!output.is_empty())+3+included.iter().map(String::len).sum::<usize>()+included.len()+pattern.len();
+        if length<=250{included.push(pattern);used+=1}else{omitted+=1}
+    }
+    if !included.is_empty(){if !output.is_empty(){output.push(' ')}output.push_str(&format!("!\"{}\"",included.join("|")))}
     Generated{text:output,used,omitted}
 }
 
@@ -119,5 +151,64 @@ fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{
         assert!(result.text.contains("\"m rar.*([5-9].|\\d..)%\""));
         assert!(result.text.contains("\"cy:.*([6-9].|\\d..)%\""));
         assert!(result.omitted>0);
+    }
+    #[test] fn originator_mod_uses_short_search_term(){
+        let stats=HashMap::from([("explicit.originator".into(),"Area is Influenced by the Originator's Memories".into())]);
+        let query=serde_json::json!({"stats":[{"type":"not","filters":[{"id":"explicit.originator"}]}]});
+        assert_eq!(generate(&query,&stats).text,"!\"Memories\"");
+    }
+    #[test] fn long_map_mods_fit_with_distinctive_fragments(){
+        let names=["Monsters cannot be Leeched from","Monsters are Hexproof","Rare monsters in area are Shaper-Touched","Area contains Runes of the Searing Exarch"];
+        let stats:HashMap<String,String>=names.iter().enumerate().map(|(index,name)|(format!("explicit.{index}"),(*name).into())).collect();
+        let filters:Vec<_>=names.iter().enumerate().map(|(index,_)|serde_json::json!({"id":format!("explicit.{index}")})).collect();
+        let query=serde_json::json!({"filters":{"map_filters":{"filters":{"map_iir":{"min":50},"map_tier":{"min":16}}},"type_filters":{"filters":{"rarity":{"option":"nonunique"}}}},"stats":[{"type":"not","filters":filters}]});
+        let result=generate(&query,&stats);
+        for term in ["Leeched","Hexproof","Shaper-Touched","Runes"]{assert!(result.text.contains(term),"missing {term}: {}",result.text)}
+        for name in names{assert!(!result.text.contains(name))}
+        assert_eq!(result.omitted,0);
+        assert!(result.text.len()<=250);
+    }
+    #[test] fn groups_exclusions_and_keeps_count_filter(){
+        let stats=HashMap::from([
+            ("explicit.leeched".into(),"Monsters cannot be Leeched from".into()),
+            ("explicit.thorns".into(),"Rare Monsters have Physical Thorns reflecting # Physical Damage".into()),
+            ("implicit.originator".into(),"Area is Influenced by the Originator's Memories".into()),
+        ]);
+        let query=serde_json::json!({"stats":[
+            {"type":"not","filters":[{"id":"explicit.leeched"},{"id":"explicit.thorns"},{"id":"explicit.leeched"}]},
+            {"type":"count","value":{"min":1},"filters":[{"id":"implicit.originator"}]}
+        ]});
+        let result=generate(&query,&stats);
+        assert_eq!(result.text,"\"Memories\" !\"Leeched|Thorns\"");
+        assert_eq!(result.omitted,0);
+    }
+    #[test] fn supplied_map_query_keeps_count_and_exclusions(){
+        let code="H4sIAAAAAAAACo2T3W7DIAyF38XX0QSGBMirTFVEE7ohJZARqFZ1vPuUdNqaaUy9QtjnfLb5ucISdUwLtFfwc7TeQQuL6VPQx9FArrb8Au3zFeJlNtCC8xEqONkxmnBL2AFaMO_zaHsbn1ZDh4pRKRVVHHL1p4IqzmrBObKSgqGQUiouRJGBVNSSKU5LCqwRa8KKXTxQg3KihKRYF2sQwWgjEVWximJSIvIygwrSIFMKCeTDqvn_sO20NytEyThnH3cHUdRgSYN1w6hkhGCZc6d5hMMe0PD9yL1P7oGhsVENF0SuN3eo4KzHZNZXPFkHLc13QO2Gv3DzYtLgn25LN-m5m3wwXZ9CMK6_dEPw8wK_yYrkfFgLfvOusHrvtr8y0Zrw01iTqy1q7U9QkK_gcbQvr9EMu9940uOy_cRVkY4m_KfKudrGLvTT62hefLjsrJOeV3zQwcZ9xnmXnH1LX-DJLn0BfPJ27M46WH2z7iGbP-dPevRTGm0EAAA";
+        let query=decode_code(code).unwrap();
+        let stats:HashMap<String,String>=[
+            ("explicit.stat_2931889194","Rare monsters in area are Shaper-Touched"),
+            ("explicit.stat_1943574423","Area contains Unstable Tentacle Fiends"),
+            ("explicit.stat_3278889477","Rare Monsters have Physical Thorns reflecting # Physical Damage"),
+            ("explicit.stat_1217583941","Buffs on Players expire #% faster"),
+            ("explicit.stat_25225034","Area contains Drowning Orbs"),
+            ("explicit.stat_1140978125","Monsters cannot be Leeched from"),
+            ("explicit.stat_2073168229","Area contains Runes of the Searing Exarch"),
+            ("explicit.stat_3938822425","Rare Monsters have Elemental Thorns reflecting # Elemental Damage"),
+            ("explicit.stat_1706239920","Rare Monsters have #% chance to have a Volatile Core"),
+            ("implicit.stat_1792283443|1","Area is influenced by The Shaper"),
+            ("implicit.stat_1792283443|2","Area is influenced by The Elder"),
+            ("implicit.stat_2563183002|1","Map contains Baran's Citadel"),
+            ("implicit.stat_2563183002|2","Map contains Veritania's Citadel"),
+            ("implicit.stat_2563183002|3","Map contains Al-Hezmin's Citadel"),
+            ("implicit.stat_2563183002|4","Map contains Drox's Citadel"),
+            ("implicit.stat_2696470877","Area is Influenced by the Originator's Memories"),
+        ].into_iter().map(|(id,text)|(id.into(),text.into())).collect();
+        let result=generate(&query,&stats);
+        assert!(result.text.contains("\"Memories\""),"{}",result.text);
+        assert!(result.text.contains("!\""),"{}",result.text);
+        assert!(result.text.contains("Shaper-Touched"),"{}",result.text);
+        assert!(result.text.contains("Leeched"),"{}",result.text);
+        assert_eq!(result.used,20,"{}",result.text);
+        assert!(result.text.len()<=250);
     }
 }
