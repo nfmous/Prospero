@@ -127,7 +127,7 @@ pub fn normalize_item_mods(item:&mut Value){
     }
     enrich_item_view(item);
 }
-fn trade_stats(game:&str)->Vec<(String,String)>{
+pub(crate) fn trade_stats(game:&str)->Vec<(String,String)>{
     static CACHE:OnceLock<Mutex<HashMap<String,(Instant,Vec<(String,String)>)>>>=OnceLock::new();
     let cache=CACHE.get_or_init(||Mutex::new(HashMap::new()));
     if let Ok(cache)=cache.lock(){if let Some((when,stats))=cache.get(game){if when.elapsed()<Duration::from_secs(3600){return stats.clone()}}}
