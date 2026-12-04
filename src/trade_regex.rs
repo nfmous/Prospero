@@ -49,6 +49,9 @@ fn filter_pattern(value:&Value,prefix:&str,suffix:&str)->Option<String>{
 }
 
 fn printable_stat(id:&str,text:&str,stats:&HashMap<String,String>)->Option<String>{
+    if id=="implicit.stat_2696470877"&&text.eq_ignore_ascii_case("Area is Influenced by the Originator's Memories"){
+        return Some("orig".into());
+    }
     if text.contains('\n')||text.contains('"'){return None}
     let text=text.trim();if text.len()<6{return None}
     let words:Vec<&str>=text.split_whitespace().collect();
@@ -94,7 +97,7 @@ fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{
         }
     }
     if let Some(rarity)=query["filters"]["type_filters"]["filters"]["rarity"]["option"].as_str(){
-        let term=match rarity{"rare"|"magic"|"normal"|"unique"=>Some(format!("\"rarity: {rarity}\"")),"nonunique"=>Some("!\"rarity: unique\"".into()),_=>None};
+        let term=match rarity{"rare"|"magic"|"normal"|"unique"=>Some(format!("\"rarity: {rarity}\"")),"nonunique"=>Some("\"!y: u\"".into()),_=>None};
         candidates.push(term);
     }
     for group in query["stats"].as_array().into_iter().flatten(){
@@ -131,7 +134,7 @@ fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{
         let length=output.len()+usize::from(!output.is_empty())+3+included.iter().map(String::len).sum::<usize>()+included.len()+pattern.len();
         if length<=250{included.push(pattern);used+=1}else{omitted+=1}
     }
-    if !included.is_empty(){if !output.is_empty(){output.push(' ')}output.push_str(&format!("!\"{}\"",included.join("|")))}
+    if !included.is_empty(){if !output.is_empty(){output.push(' ')}output.push_str(&format!("\"!{}\"",included.join("|")))}
     Generated{text:output,used,omitted}
 }
 
@@ -142,6 +145,7 @@ fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{
         let result=generate(&query,&HashMap::new());
         assert!(result.text.contains("\"m rar.*([5-9].|\\d..)%\""));
         assert!(result.text.contains("\"cy:.*([6-9].|\\d..)%\""));
+        assert!(result.text.contains("\"!y: u\""));
         assert!(result.text.len()<=250);
     }
     #[test] fn decodes_supplied_map_search(){
@@ -153,9 +157,16 @@ fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{
         assert!(result.omitted>0);
     }
     #[test] fn originator_mod_uses_short_search_term(){
-        let stats=HashMap::from([("explicit.originator".into(),"Area is Influenced by the Originator's Memories".into())]);
-        let query=serde_json::json!({"stats":[{"type":"not","filters":[{"id":"explicit.originator"}]}]});
-        assert_eq!(generate(&query,&stats).text,"!\"Memories\"");
+        let stats=HashMap::from([("implicit.stat_2696470877".into(),"Area is Influenced by the Originator's Memories".into())]);
+        let query=serde_json::json!({"stats":[{"type":"count","value":{"min":1},"filters":[{"id":"implicit.stat_2696470877"}]}]});
+        assert_eq!(generate(&query,&stats).text,"\"orig\"");
+        assert!(stats["implicit.stat_2696470877"].to_ascii_lowercase().contains("orig"));
+    }
+    #[test] fn nonunique_uses_short_rarity_fragment(){
+        let query=serde_json::json!({"filters":{"type_filters":{"filters":{"rarity":{"option":"nonunique"}}}}});
+        assert_eq!(generate(&query,&HashMap::new()).text,"\"!y: u\"");
+        assert!("Rarity: Unique".to_ascii_lowercase().contains("y: u"));
+        assert!(!"Rarity: Rare".to_ascii_lowercase().contains("y: u"));
     }
     #[test] fn long_map_mods_fit_with_distinctive_fragments(){
         let names=["Monsters cannot be Leeched from","Monsters are Hexproof","Rare monsters in area are Shaper-Touched","Area contains Runes of the Searing Exarch"];
@@ -179,7 +190,7 @@ fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{
             {"type":"count","value":{"min":1},"filters":[{"id":"implicit.originator"}]}
         ]});
         let result=generate(&query,&stats);
-        assert_eq!(result.text,"\"Memories\" !\"Leeched|Thorns\"");
+        assert_eq!(result.text,"\"Memories\" \"!Leeched|Thorns\"");
         assert_eq!(result.omitted,0);
     }
     #[test] fn supplied_map_query_keeps_count_and_exclusions(){
@@ -204,8 +215,8 @@ fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{
             ("implicit.stat_2696470877","Area is Influenced by the Originator's Memories"),
         ].into_iter().map(|(id,text)|(id.into(),text.into())).collect();
         let result=generate(&query,&stats);
-        assert!(result.text.contains("\"Memories\""),"{}",result.text);
-        assert!(result.text.contains("!\""),"{}",result.text);
+        assert!(result.text.contains("\"orig\""),"{}",result.text);
+        assert!(result.text.contains("\"!"),"{}",result.text);
         assert!(result.text.contains("Shaper-Touched"),"{}",result.text);
         assert!(result.text.contains("Leeched"),"{}",result.text);
         assert_eq!(result.used,20,"{}",result.text);
