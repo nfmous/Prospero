@@ -81,12 +81,12 @@ fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{
     let mut excluded:Vec<String>=Vec::new();
     let mut counted:Vec<Option<String>>=Vec::new();
     let map=&query["filters"]["map_filters"]["filters"];
-    for (key,prefix,suffix) in [("map_iir","m rar","%"),("map_iiq","m quant","%"),("map_packsize","ck size:","%"),("map_tier","map tier:","")]{
+    for (key,prefix,suffix) in [("map_iir","m rar","%"),("map_iiq","m quant","%"),("map_packsize","ck size:","%"),("map_tier","tier","")]{
         if let Some(value)=map.get(key){candidates.push(filter_pattern(value,prefix,suffix))}
     }
     let misc=&query["filters"]["misc_filters"]["filters"];
     if let Some(value)=misc.get("ilvl"){candidates.push(filter_pattern(value,"item level:",""))}
-    if let Some(value)=map.get("area_level"){candidates.push(filter_pattern(value,"area level:",""))}
+    if let Some(value)=map.get("area_level"){candidates.push(filter_pattern(value,"monster level:",""))}
     for group in query["stats"].as_array().into_iter().flatten().filter(|group|group["type"]=="and"){
         for filter in group["filters"].as_array().into_iter().flatten().filter(|filter|filter["disabled"]!=true){
             match filter["id"].as_str(){
@@ -144,6 +144,7 @@ fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{
         let query=serde_json::json!({"filters":{"map_filters":{"filters":{"map_tier":{"min":16},"map_iir":{"min":50}}},"type_filters":{"filters":{"rarity":{"option":"nonunique"}}}},"stats":[{"type":"and","filters":[{"id":"pseudo.pseudo_map_more_currency_drops","value":{"min":60}}]}]});
         let result=generate(&query,&HashMap::new());
         assert!(result.text.contains("\"m rar.*([5-9].|\\d..)%\""));
+        assert!(result.text.contains("\"tier.*(1[6-9]|[2-9].|\\d..)\""));
         assert!(result.text.contains("\"cy:.*([6-9].|\\d..)%\""));
         assert!(result.text.contains("\"!y: u\""));
         assert!(result.text.len()<=250);

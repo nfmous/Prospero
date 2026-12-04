@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.7.0 — 2026-12-03
+
+### Major CPU and memory optimization pass
+
+- Replaced fixed two-second trade-page header and profile-bar scans with updates triggered by relevant page changes. Open searches no longer repeat those full DOM scans while idle, including views hidden behind another session.
+- Kept unchanged session rows and loadout checkboxes attached to the sidebar instead of rebuilding them for every live-search ping or fetch-queue update. This reduces DOM allocation and layout work while preserving control focus.
+- Added a bounded cache for notification sounds. Repeated pings reuse validated, encoded audio instead of rescanning the sound directory, reading the file, and encoding it each time; an edited sound is reloaded.
+- Prepared trade modifier templates once per Shopping operation instead of normalizing every template for every modifier comparison. PoB imports and regenerated links retain the same matching behavior with less repeated CPU work.
+
+### Startup session choice
+
+- Added **Startup action** in Settings: **Prompt to restore** (the default), **Restore session automatically**, or **Do not restore**. The separate session-saving option still controls whether the last sessions are available at launch.
+- The restore prompt previews the session icons and titles as slim tiles in a three-column, two-row grid, filling left to right before moving down. With more than six sessions, the final tile becomes **& More**; hover or focus it to see the remaining titles. Choose **Restore sessions** or **Start fresh** before any queued session opens.
+
+### Trade regex correction
+
+- Corrected map-tier and area-level regex labels to match the in-game stash text, with a regression check for tier filtering.
+
 ## 0.5.2 — 2026-12-02
 
 ### Bugfix: dialogs over the trade browser

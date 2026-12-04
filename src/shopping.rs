@@ -200,12 +200,13 @@ fn tagged_mod_group(line:&str)->Option<&'static str>{
     else if line.starts_with("{enchant}"){Some("enchant")}
     else{None}
 }
+#[cfg(test)]
 fn template_value(line:&str,template:&str)->Option<f64>{
     let line=stat_line(line)?;
-    template_value_normalized(&line,template)
+    template_value_prepared(&line,&normalize_template(template))
 }
-fn template_value_normalized(line:&str,template:&str)->Option<f64>{
-    let template:String=template.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase).collect();
+fn normalize_template(template:&str)->String{template.chars().filter(|c|!c.is_whitespace()).flat_map(char::to_lowercase).collect()}
+fn template_value_prepared(line:&str,template:&str)->Option<f64>{
     let mut source=line.chars().peekable();
     let mut first=None;
     let mut slots=0;
@@ -235,7 +236,9 @@ fn negative_word_variant(line:&str,from:&str,to:&str)->Option<String>{
     if number.is_empty()||!number.chars().all(|c|c.is_ascii_digit()||c=='.'){return None}
     Some(format!("-{number}%{to}"))
 }
-fn matching_stats_for_base(line:&str,stats:&[(String,String)],base:Option<&str>)->Vec<(String,f64)>{
+struct PreparedStat { template:String, id:String }
+fn prepare_stats(stats:&[(String,String)])->Vec<PreparedStat>{stats.iter().map(|(text,id)|PreparedStat{template:normalize_template(text),id:id.clone()}).collect()}
+fn matching_stats_for_base_prepared(line:&str,stats:&[PreparedStat],base:Option<&str>)->Vec<(String,f64)>{
     let Some(normalized)=stat_line(line) else{return Vec::new()};
     let mut variants=vec![normalized.clone()];
     if normalized.starts_with("grantslevel")&&normalized.ends_with("skill"){variants.push(normalized.trim_end_matches("skill").to_string())}
@@ -249,19 +252,25 @@ fn matching_stats_for_base(line:&str,stats:&[(String,String)],base:Option<&str>)
         variants.push(format!("{normalized}(shields)"));
     }
     let mut found=Vec::new();let mut seen=std::collections::HashSet::new();
-    for variant in variants {for (text,id) in stats {if let Some(bound)=template_value_normalized(&variant,text){if seen.insert(id.as_str()){found.push((id.clone(),bound))}}}}
+    for variant in variants {for stat in stats {if let Some(bound)=template_value_prepared(&variant,&stat.template){if seen.insert(stat.id.as_str()){found.push((stat.id.clone(),bound))}}}}
     found
 }
+#[cfg(test)]
+fn matching_stats_for_base(line:&str,stats:&[(String,String)],base:Option<&str>)->Vec<(String,f64)>{
+    matching_stats_for_base_prepared(line,&prepare_stats(stats),base)
+}
+#[cfg(test)]
 fn matching_stats(line:&str,stats:&[(String,String)])->Vec<(String,f64)>{
     matching_stats_for_base(line,stats,None)
 }
+#[cfg(test)]
 fn match_stat(line:&str,stats:&[(String,String)])->Option<(String,f64)>{
     matching_stats(line,stats).into_iter().next()
 }
-fn search_url(game:&str,league:&str,rarity:&str,name:&str,base:&str,mods:&[String],groups:&[String],stats:&[(String,String)])->Result<(String,usize),String>{
+fn search_url_prepared(game:&str,league:&str,rarity:&str,name:&str,base:&str,mods:&[String],groups:&[String],stats:&[PreparedStat])->Result<(String,usize),String>{
     let mut filters=Vec::new();
     for (index,line) in mods.iter().enumerate(){
-        let candidates=matching_stats_for_base(line,stats,Some(base));
+        let candidates=matching_stats_for_base_prepared(line,stats,Some(base));
         let preferred=groups.get(index).map(String::as_str).unwrap_or("explicit");
         let chosen=candidates.iter().find(|(id,_)|id.starts_with(&format!("{preferred}."))&&!filters.iter().any(|v:&Value|v["id"]==*id))
             .or_else(||candidates.iter().find(|(id,_)|!filters.iter().any(|v:&Value|v["id"]==*id)));
@@ -271,6 +280,10 @@ fn search_url(game:&str,league:&str,rarity:&str,name:&str,base:&str,mods:&[Strin
     let matched_mods=filters.len();
     let url=search_url_from_filters(game,league,rarity,name,base,&filters)?;
     Ok((url,matched_mods))
+}
+#[cfg(test)]
+fn search_url(game:&str,league:&str,rarity:&str,name:&str,base:&str,mods:&[String],groups:&[String],stats:&[(String,String)])->Result<(String,usize),String>{
+    search_url_prepared(game,league,rarity,name,base,mods,groups,&prepare_stats(stats))
 }
 fn search_url_from_filters(game:&str,league:&str,rarity:&str,name:&str,base:&str,filters:&[Value])->Result<String,String>{
     let mut query=json!({"status":{"option":"securable"},"stats":[{"type":"and","filters":filters}]});
@@ -292,11 +305,11 @@ fn stat_filter(id:&str,bound:f64)->Value{
     else if bound<0.0{json!({"id":id,"value":{"max":bound}})}
     else{json!({"id":id})}
 }
-fn selected_filters(item:&Value,selected:&[usize],stats:&[(String,String)])->(Vec<Value>,Vec<usize>){
+fn selected_filters_prepared(item:&Value,selected:&[usize],stats:&[PreparedStat])->(Vec<Value>,Vec<usize>){
     let mut seen=std::collections::HashSet::new();let mut filters=Vec::new();let mut unmatched=Vec::new();
     for index in selected {
         let Some(line)=item["mods"].get(*index).and_then(Value::as_str) else{unmatched.push(*index);continue};
-        let candidates=matching_stats_for_base(line,stats,item["base"].as_str());
+        let candidates=matching_stats_for_base_prepared(line,stats,item["base"].as_str());
         let pattern=stat_pattern(line).map(|(pattern,_)|pattern);
         let duplicated=pattern.as_ref().is_some_and(|pattern|selected.iter().filter(|other|item["mods"].get(**other).and_then(Value::as_str).and_then(stat_pattern).is_some_and(|(other,_)|other==*pattern)).count()>1);
         let preferred=item["mod_groups"].get(*index).and_then(Value::as_str).or_else(||tagged_mod_group(line)).unwrap_or(if duplicated{"implicit"}else{"explicit"});
@@ -306,6 +319,10 @@ fn selected_filters(item:&Value,selected:&[usize],stats:&[(String,String)])->(Ve
     }
     (filters,unmatched)
 }
+#[cfg(test)]
+fn selected_filters(item:&Value,selected:&[usize],stats:&[(String,String)])->(Vec<Value>,Vec<usize>){
+    selected_filters_prepared(item,selected,&prepare_stats(stats))
+}
 pub fn selected_url(item:&Value,selected:&[usize])->Result<(String,usize),ModifierSelectionError>{
     let error=|message:&str|ModifierSelectionError{message:message.into(),unmatched:Vec::new()};
     let game=item["game"].as_str().ok_or_else(||error("Missing game"))?;
@@ -313,9 +330,9 @@ pub fn selected_url(item:&Value,selected:&[usize])->Result<(String,usize),Modifi
     let title=item["title"].as_str().ok_or_else(||error("Missing title"))?;
     let league=item["league"].as_str().unwrap_or("Standard");
     let rarity=if title!=base{"UNIQUE"}else{"RARE"};
-    let stats=trade_stats(game);
+    let stats=prepare_stats(&trade_stats(game));
     if !selected.is_empty() && stats.is_empty(){return Err(error("Could not load trade modifiers. Try again in a moment."))}
-    let (filters,unmatched)=selected_filters(item,selected,&stats);
+    let (filters,unmatched)=selected_filters_prepared(item,selected,&stats);
     if !unmatched.is_empty(){return Err(ModifierSelectionError{message:format!("Only {} of {} selected modifiers match trade filters. Choose supported modifiers.",selected.len()-unmatched.len(),selected.len()),unmatched})}
     let url=search_url_from_filters(game,league,rarity,title,base,&filters).map_err(|message|error(&message))?;
     Ok((url,filters.len()))
@@ -389,7 +406,7 @@ pub fn import(input:&str,league:&str)->Result<(String,Vec<Value>),String>{
     for item in items.children().filter(|node|node.has_tag_name("Item")) {if let (Some(id),Some(raw))=(item.attribute("id"),item.text()){by_id.insert(id,raw);}}
     let active=items.attribute("activeItemSet");
     let set=items.children().filter(|node|node.has_tag_name("ItemSet")).find(|node|node.attribute("id")==active).or_else(||items.children().find(|node|node.has_tag_name("ItemSet"))).ok_or("The build has no item set")?;
-    let stats=trade_stats(game);
+    let stats=prepare_stats(&trade_stats(game));
     let mut result=Vec::new();
     for slot in set.children().filter(|node|node.has_tag_name("Slot")) {
         let Some(raw)=slot.attribute("itemId").and_then(|id|by_id.get(id)) else{continue};
@@ -397,7 +414,7 @@ pub fn import(input:&str,league:&str)->Result<(String,Vec<Value>),String>{
         let slot_name=slot.attribute("name").unwrap_or("Item");
         let name=if matches!(rarity.as_str(),"UNIQUE"|"RELIC"){title.as_str()}else{""};
         let mod_groups=item_mod_groups(raw);
-        let (url,matched_mods)=search_url(game,&league,&rarity,name,&base,&mods,&mod_groups,&stats)?;
+        let (url,matched_mods)=search_url_prepared(game,&league,&rarity,name,&base,&mods,&mod_groups,&stats)?;
         let corrupted=raw.lines().any(|line|line.trim()=="Corrupted");
         let mut item=json!({"game":game,"slot":slot_name,"title":title,"base":base,"rarity":rarity,"corrupted":corrupted,"mods":mods,"mod_groups":mod_groups,"core_stats":item_core_stats(raw),"matched_mods":matched_mods,"league":league,"url":url,"acquired":false,"reviewed":false,"selected_mods":[]});
         enrich_item_view(&mut item);
@@ -409,7 +426,7 @@ pub fn import(input:&str,league:&str)->Result<(String,Vec<Value>),String>{
 }
 
 pub fn regenerate(items:&mut [Value])->usize{
-    let poe1=trade_stats("poe1");let poe2=trade_stats("poe2");
+    let poe1=prepare_stats(&trade_stats("poe1"));let poe2=prepare_stats(&trade_stats("poe2"));
     let mut updated=0;
     for item in items {
         if item.get("slot").and_then(Value::as_str)==Some("Manual") || item.get("custom_link").and_then(Value::as_bool)==Some(true){continue}
@@ -420,7 +437,7 @@ pub fn regenerate(items:&mut [Value])->usize{
         let selected:Vec<usize>=item.get("selected_mods").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).filter_map(|index|usize::try_from(index).ok()).collect();
         let rarity=if title!=base{"UNIQUE"}else{"RARE"};
         let stats=if game=="poe2"{&poe2}else{&poe1};
-        let (filters,unmatched)=selected_filters(item,&selected,stats);
+        let (filters,unmatched)=selected_filters_prepared(item,&selected,stats);
         if unmatched.is_empty(){if let Ok(url)=search_url_from_filters(game,&league,rarity,title,base,&filters){item["url"]=json!(url);item["matched_mods"]=json!(filters.len());item["league"]=json!(league);updated+=1;}}
     }
     updated
