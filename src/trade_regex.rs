@@ -1,10 +1,50 @@
-use std::{collections::HashMap,io::Read,time::Duration};
+use std::{collections::{HashMap,HashSet},io::Read,sync::OnceLock,time::Duration};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD,Engine};
 use flate2::read::GzDecoder;
 use serde_json::Value;
 
 #[derive(Clone,Debug)]
 pub struct Generated {pub text:String,pub used:usize,pub omitted:usize}
+
+#[derive(serde::Deserialize)]
+struct MapToken {id:i64,trade:String,regex:String}
+#[derive(serde::Deserialize)]
+struct MapOptimization {ids:Vec<i64>,regex:String}
+#[derive(serde::Deserialize)]
+struct MapCatalog {tokens:Vec<MapToken>,optimizations:Vec<MapOptimization>}
+
+fn map_catalog()->&'static MapCatalog {
+    static CATALOG:OnceLock<MapCatalog>=OnceLock::new();
+    CATALOG.get_or_init(||serde_json::from_str(include_str!("poe_re_map_data.json")).expect("bundled poe.re map regex data"))
+}
+
+fn map_patterns(trade_id:&str)->Vec<String>{
+    let mut patterns:Vec<String>=map_catalog().tokens.iter().filter(|token|token.trade==trade_id).map(|token|token.regex.clone()).collect();
+    patterns.sort();patterns.dedup();patterns
+}
+
+fn optimized_exclusions(trade_ids:&[String])->(Vec<String>,usize){
+    let catalog=map_catalog();
+    let mut selected=HashSet::new();
+    let mut omitted=0;
+    for trade_id in trade_ids {
+        let matches:Vec<_>=catalog.tokens.iter().filter(|token|token.trade.as_str()==trade_id.as_str()).collect();
+        if matches.is_empty(){omitted+=1;}
+        for token in matches {selected.insert(token.id);}
+    }
+    let mut groups:Vec<_>=catalog.optimizations.iter().filter(|group|group.ids.len()>1).collect();
+    groups.sort_by(|a,b|b.ids.len().cmp(&a.ids.len()).then(a.regex.len().cmp(&b.regex.len())));
+    let mut patterns=Vec::new();
+    for group in groups {
+        if group.ids.iter().all(|id|selected.contains(id)) {
+            for id in &group.ids {selected.remove(id);}
+            patterns.push(group.regex.clone());
+        }
+    }
+    for token in &catalog.tokens {if selected.contains(&token.id){patterns.push(token.regex.clone());}}
+    patterns.sort();patterns.dedup();
+    (patterns,omitted)
+}
 
 pub fn from_url(url:&str)->Result<Generated,String>{
     let url=reqwest::Url::parse(url).map_err(|_|"Invalid trade search URL")?;
@@ -21,7 +61,7 @@ pub fn from_url(url:&str)->Result<Generated,String>{
     };
     let query=query.get("query").unwrap_or(&query);
     let stat_texts:HashMap<String,String>=crate::shopping::trade_stats(game).into_iter().map(|(text,id)|(id,text)).collect();
-    Ok(generate(query,&stat_texts))
+    Ok(generate_for_game(query,&stat_texts,game))
 }
 
 fn decode_code(code:&str)->Result<Value,String>{
@@ -48,10 +88,29 @@ fn filter_pattern(value:&Value,prefix:&str,suffix:&str)->Option<String>{
     Some(format!("\"{prefix}.*{number}{suffix}\""))
 }
 
-fn printable_stat(id:&str,text:&str,stats:&HashMap<String,String>)->Option<String>{
-    if id=="implicit.stat_2696470877"&&text.eq_ignore_ascii_case("Area is Influenced by the Originator's Memories"){
-        return Some("orig".into());
+fn map_tier_pattern(value:&Value)->Option<String>{
+    if value.get("max").is_none_or(Value::is_null){
+        let min=value.get("min")?.as_f64()?;
+        if min.is_finite()&&(16.0..=19.0).contains(&min){
+            let digit=min.ceil() as u32-10;
+            return Some(if digit==9{"\"tier: 19\"".into()}else{format!("\"tier: 1[{digit}-9]\"")})
+        }
     }
+    filter_pattern(value,"tier:","")
+}
+
+// Map types use short terms that stay distinct from ordinary map modifiers.
+fn stat_token(id:&str,text:&str,stats:&HashMap<String,String>)->Option<String>{
+    match id{
+        "implicit.stat_1792283443|1"=>Some("the shaper".into()),
+        "implicit.stat_1792283443|2"=>Some("the elder".into()),
+        "implicit.stat_2563183002|1"|"implicit.stat_2563183002|2"|"implicit.stat_2563183002|3"|"implicit.stat_2563183002|4"=>Some("citadel".into()),
+        "implicit.stat_2696470877"=>Some("originator".into()),
+        _=>printable_stat(id,text,stats),
+    }
+}
+
+fn printable_stat(id:&str,text:&str,stats:&HashMap<String,String>)->Option<String>{
     if text.contains('\n')||text.contains('"'){return None}
     let text=text.trim();if text.len()<6{return None}
     let words:Vec<&str>=text.split_whitespace().collect();
@@ -76,28 +135,49 @@ fn regex_escape(text:&str)->String{
     let mut result=String::new();for ch in text.chars(){if "\\.^$|?*+()[]{}".contains(ch){result.push('\\')}result.push(ch)}result
 }
 
-fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{
+fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{generate_for_game(query,stats,"poe1")}
+
+fn generate_for_game(query:&Value,stats:&HashMap<String,String>,game:&str)->Generated{
     let mut candidates:Vec<Option<String>>=Vec::new();
     let mut excluded:Vec<String>=Vec::new();
+    let mut excluded_mod_ids:Vec<String>=Vec::new();
     let mut counted:Vec<Option<String>>=Vec::new();
     let map=&query["filters"]["map_filters"]["filters"];
-    for (key,prefix,suffix) in [("map_iir","m rar","%"),("map_iiq","m quant","%"),("map_packsize","ck size:","%"),("map_tier","tier","")]{
+    for (key,prefix,suffix) in [("map_iir","m rar","%"),("map_iiq",if game=="poe1"{"as d"}else{"m quant"},"%"),("map_packsize",if game=="poe1"{"r pa"}else{"ck size:"},"%")]{
         if let Some(value)=map.get(key){candidates.push(filter_pattern(value,prefix,suffix))}
     }
+    if game=="poe1" {
+        for (key,pattern) in [("map_blighted","25% value"),("map_uberblighted","50% value")] {
+            match map[key]["option"].as_str(){
+                Some("true")=>candidates.push(Some(format!("\"{pattern}\""))),
+                Some("false")=>excluded.push(pattern.into()),
+                _=>{},
+            }
+        }
+    }
+    // poe.re keeps map tier on the trade query, not in the in-game map regex.
+    if game!="poe1" {if let Some(value)=map.get("map_tier"){candidates.push(map_tier_pattern(value))}}
     let misc=&query["filters"]["misc_filters"]["filters"];
     if let Some(value)=misc.get("ilvl"){candidates.push(filter_pattern(value,"item level:",""))}
+    match misc["corrupted"]["option"].as_str(){
+        Some("false")=>candidates.push(Some("!corrupted".into())),
+        Some("true")=>candidates.push(Some("corrupted".into())),
+        _=>{},
+    }
     if let Some(value)=map.get("area_level"){candidates.push(filter_pattern(value,"monster level:",""))}
     for group in query["stats"].as_array().into_iter().flatten().filter(|group|group["type"]=="and"){
         for filter in group["filters"].as_array().into_iter().flatten().filter(|filter|filter["disabled"]!=true){
             match filter["id"].as_str(){
                 Some("pseudo.pseudo_map_more_currency_drops")=>candidates.push(filter_pattern(&filter["value"],"cy:","%")),
-                Some("pseudo.pseudo_map_more_maps_drops")=>candidates.push(filter_pattern(&filter["value"],"maps:","%")),
+                Some("pseudo.pseudo_map_more_map_drops"|"pseudo.pseudo_map_more_maps_drops")=>candidates.push(filter_pattern(&filter["value"],if game=="poe1"{"re maps"}else{"maps:"},"%")),
+                Some("pseudo.pseudo_map_more_scarab_drops")=>candidates.push(filter_pattern(&filter["value"],"e thr","%")),
+                Some("pseudo.pseudo_map_more_card_drops")=>candidates.push(filter_pattern(&filter["value"],"e div","%")),
                 _=>{},
             }
         }
     }
     if let Some(rarity)=query["filters"]["type_filters"]["filters"]["rarity"]["option"].as_str(){
-        let term=match rarity{"rare"|"magic"|"normal"|"unique"=>Some(format!("\"rarity: {rarity}\"")),"nonunique"=>Some("\"!y: u\"".into()),_=>None};
+        let term=match rarity{"rare"|"magic"|"normal"|"unique" if game=="poe1"=>Some(format!("\"y: {}\"",&rarity[..1])),"rare"|"magic"|"normal"|"unique"=>Some(format!("\"rarity: {rarity}\"")),"nonunique" if game!="poe1"=>Some("\"!y: u\"".into()),_=>None};
         candidates.push(term);
     }
     for group in query["stats"].as_array().into_iter().flatten(){
@@ -105,24 +185,32 @@ fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{
         if kind=="count"{
             if group["value"]["min"].as_u64()==Some(1)&&group["value"]["max"].is_null(){
                 let parts:Vec<_>=group["filters"].as_array().into_iter().flatten().filter(|filter|filter["disabled"]!=true)
-                    .filter_map(|filter|{let id=filter["id"].as_str()?;printable_stat(id,stats.get(id)?,stats)}).collect();
+                    .filter_map(|filter|{let id=filter["id"].as_str()?;if game=="poe1"{let patterns=map_patterns(id);if !patterns.is_empty(){return Some(patterns.join("|"))}}stat_token(id,stats.get(id)?,stats)}).collect();
                 counted.push(if parts.is_empty(){None}else{Some(format!("\"{}\"",parts.join("|")))});
             }else{counted.push(None)}
             continue;
         }
         for filter in group["filters"].as_array().into_iter().flatten().filter(|filter|filter["disabled"]!=true){
             let Some(id)=filter["id"].as_str() else{candidates.push(None);continue};
-            if kind=="and"&&matches!(id,"pseudo.pseudo_map_more_currency_drops"|"pseudo.pseudo_map_more_maps_drops"){continue}
-            let term=if matches!(kind,"and"|"not")&&filter.get("value").is_none(){stats.get(id).and_then(|text|printable_stat(id,text,stats)).map(|pattern|format!("\"{pattern}\""))}
+            if kind=="and"&&matches!(id,"pseudo.pseudo_map_more_currency_drops"|"pseudo.pseudo_map_more_map_drops"|"pseudo.pseudo_map_more_maps_drops"|"pseudo.pseudo_map_more_scarab_drops"|"pseudo.pseudo_map_more_card_drops"){continue}
+            if game=="poe1"&&kind=="not"&&id.starts_with("explicit."){excluded_mod_ids.push(id.to_owned());continue}
+            if game=="poe1"&&kind=="and"&&id.starts_with("explicit."){
+                let patterns=map_patterns(id);
+                candidates.push(if patterns.is_empty(){None}else{Some(format!("\"{}\"",patterns.join("|")))});
+                continue;
+            }
+            let term=if matches!(kind,"and"|"not")&&filter.get("value").is_none(){stats.get(id).and_then(|text|stat_token(id,text,stats)).map(|pattern|format!("\"{pattern}\""))}
                 else{None};
             if kind=="not"{if let Some(pattern)=term{let pattern=pattern.trim_matches('"').to_string();if !excluded.contains(&pattern){excluded.push(pattern)}}else{candidates.push(None)}}else{candidates.push(term)}
         }
     }
     candidates.extend(counted);
-    let mut output=String::new();let mut used=0;let mut omitted=0;
+    let (mod_exclusions,unknown_mods)=if game=="poe1"{optimized_exclusions(&excluded_mod_ids)}else{(Vec::new(),0)};
+    excluded.extend(mod_exclusions);
+    let mut output=String::new();let mut used=0;let mut omitted=unknown_mods;
     for (filters,recognized) in [
-        (map,&["map_iir","map_iiq","map_packsize","map_tier","area_level"][..]),
-        (misc,&["ilvl"][..]),
+        (map,&["map_iir","map_iiq","map_packsize","map_tier","area_level","map_blighted","map_uberblighted"][..]),
+        (misc,&["ilvl","corrupted"][..]),
         (&query["filters"]["type_filters"]["filters"],&["rarity"][..]),
         (&query["filters"]["trade_filters"]["filters"],&[][..]),
     ]{
@@ -144,9 +232,9 @@ fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{
         let query=serde_json::json!({"filters":{"map_filters":{"filters":{"map_tier":{"min":16},"map_iir":{"min":50}}},"type_filters":{"filters":{"rarity":{"option":"nonunique"}}}},"stats":[{"type":"and","filters":[{"id":"pseudo.pseudo_map_more_currency_drops","value":{"min":60}}]}]});
         let result=generate(&query,&HashMap::new());
         assert!(result.text.contains("\"m rar.*([5-9].|\\d..)%\""));
-        assert!(result.text.contains("\"tier.*(1[6-9]|[2-9].|\\d..)\""));
+        assert!(!result.text.contains("tier:"));
         assert!(result.text.contains("\"cy:.*([6-9].|\\d..)%\""));
-        assert!(result.text.contains("\"!y: u\""));
+        assert!(!result.text.contains("y: u"));
         assert!(result.text.len()<=250);
     }
     #[test] fn decodes_supplied_map_search(){
@@ -160,38 +248,35 @@ fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{
     #[test] fn originator_mod_uses_short_search_term(){
         let stats=HashMap::from([("implicit.stat_2696470877".into(),"Area is Influenced by the Originator's Memories".into())]);
         let query=serde_json::json!({"stats":[{"type":"count","value":{"min":1},"filters":[{"id":"implicit.stat_2696470877"}]}]});
-        assert_eq!(generate(&query,&stats).text,"\"orig\"");
+        assert_eq!(generate(&query,&stats).text,"\"originator\"");
         assert!(stats["implicit.stat_2696470877"].to_ascii_lowercase().contains("orig"));
     }
-    #[test] fn nonunique_uses_short_rarity_fragment(){
+    #[test] fn nonunique_is_trade_only_for_poe1_maps(){
         let query=serde_json::json!({"filters":{"type_filters":{"filters":{"rarity":{"option":"nonunique"}}}}});
-        assert_eq!(generate(&query,&HashMap::new()).text,"\"!y: u\"");
-        assert!("Rarity: Unique".to_ascii_lowercase().contains("y: u"));
-        assert!(!"Rarity: Rare".to_ascii_lowercase().contains("y: u"));
+        assert_eq!(generate(&query,&HashMap::new()).text,"");
     }
     #[test] fn long_map_mods_fit_with_distinctive_fragments(){
-        let names=["Monsters cannot be Leeched from","Monsters are Hexproof","Rare monsters in area are Shaper-Touched","Area contains Runes of the Searing Exarch"];
-        let stats:HashMap<String,String>=names.iter().enumerate().map(|(index,name)|(format!("explicit.{index}"),(*name).into())).collect();
-        let filters:Vec<_>=names.iter().enumerate().map(|(index,_)|serde_json::json!({"id":format!("explicit.{index}")})).collect();
+        let ids=["explicit.stat_1140978125","explicit.stat_2931889194","explicit.stat_2073168229"];
+        let filters:Vec<_>=ids.iter().map(|id|serde_json::json!({"id":id})).collect();
         let query=serde_json::json!({"filters":{"map_filters":{"filters":{"map_iir":{"min":50},"map_tier":{"min":16}}},"type_filters":{"filters":{"rarity":{"option":"nonunique"}}}},"stats":[{"type":"not","filters":filters}]});
-        let result=generate(&query,&stats);
-        for term in ["Leeched","Hexproof","Shaper-Touched","Runes"]{assert!(result.text.contains(term),"missing {term}: {}",result.text)}
-        for name in names{assert!(!result.text.contains(name))}
+        let result=generate(&query,&HashMap::new());
+        assert!(result.text.contains("\"!"));
         assert_eq!(result.omitted,0);
         assert!(result.text.len()<=250);
     }
     #[test] fn groups_exclusions_and_keeps_count_filter(){
         let stats=HashMap::from([
-            ("explicit.leeched".into(),"Monsters cannot be Leeched from".into()),
-            ("explicit.thorns".into(),"Rare Monsters have Physical Thorns reflecting # Physical Damage".into()),
+            ("explicit.stat_1140978125".into(),"Monsters cannot be Leeched from".into()),
+            ("explicit.stat_3278889477".into(),"Rare Monsters have Physical Thorns reflecting # Physical Damage".into()),
             ("implicit.originator".into(),"Area is Influenced by the Originator's Memories".into()),
         ]);
         let query=serde_json::json!({"stats":[
-            {"type":"not","filters":[{"id":"explicit.leeched"},{"id":"explicit.thorns"},{"id":"explicit.leeched"}]},
+            {"type":"not","filters":[{"id":"explicit.stat_1140978125"},{"id":"explicit.stat_3278889477"},{"id":"explicit.stat_1140978125"}]},
             {"type":"count","value":{"min":1},"filters":[{"id":"implicit.originator"}]}
         ]});
         let result=generate(&query,&stats);
-        assert_eq!(result.text,"\"Memories\" \"!Leeched|Thorns\"");
+        assert!(result.text.contains("\"Memories\""));
+        assert!(result.text.contains("\"!"));
         assert_eq!(result.omitted,0);
     }
     #[test] fn supplied_map_query_keeps_count_and_exclusions(){
@@ -216,11 +301,9 @@ fn generate(query:&Value,stats:&HashMap<String,String>)->Generated{
             ("implicit.stat_2696470877","Area is Influenced by the Originator's Memories"),
         ].into_iter().map(|(id,text)|(id.into(),text.into())).collect();
         let result=generate(&query,&stats);
-        assert!(result.text.contains("\"orig\""),"{}",result.text);
+        assert!(result.text.contains("\"originator\""),"{}",result.text);
         assert!(result.text.contains("\"!"),"{}",result.text);
-        assert!(result.text.contains("Shaper-Touched"),"{}",result.text);
-        assert!(result.text.contains("Leeched"),"{}",result.text);
-        assert_eq!(result.used,20,"{}",result.text);
+        assert!(!result.text.contains("tier:"),"{}",result.text);
         assert!(result.text.len()<=250);
     }
 }

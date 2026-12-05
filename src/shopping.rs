@@ -61,7 +61,7 @@ fn wrapped_mod_line(previous:&str,line:&str)->bool{
     if !line.chars().next().is_some_and(char::is_lowercase){return false}
     [" a"," an"," the"," of"," to"," for"," with"," per"," and"," or"," at"," on"," in"," by"].iter().any(|ending|previous.ends_with(ending))
 }
-fn item_icon(game:&str,title:&str,base:&str)->Option<String>{
+pub(crate) fn item_icon(game:&str,title:&str,base:&str)->Option<String>{
     if game!="poe1"{return None}
     static ICONS:OnceLock<Value>=OnceLock::new();
     let icons=ICONS.get_or_init(||serde_json::from_str(include_str!("shopping_icons_poe1.json")).unwrap_or(Value::Null));

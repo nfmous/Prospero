@@ -13,7 +13,7 @@ pub fn script(id: usize) -> String {
         if (item) { waiting.delete(request); item.resolve(); }
       };
       const isTradeFetch = input => {
-        try { return new URL(input?.url || input, location.href).pathname.startsWith('/api/trade/fetch/'); }
+        try { return /^\/api\/trade2?\/fetch\//.test(new URL(input?.url || input, location.href).pathname); }
         catch (_) { return false; }
       };
       window.fetch = async function (...args) {
@@ -27,12 +27,22 @@ pub fn script(id: usize) -> String {
           signal?.addEventListener('abort', abort, {once: true});
           window.ipc.postMessage('fetch-queue:__ID__:' + request);
         });
-        const response = await nativeFetch.apply(this, args);
-        if (response.status === 429) {
-          const seconds = Number(response.headers.get('Retry-After'));
-          window.ipc.postMessage('fetch-retry:__ID__:' + (Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 300));
+        let response;
+        try {
+          response = await nativeFetch.apply(this, args);
+          if (response.status === 429) {
+            const seconds = Number(response.headers.get('Retry-After'));
+            window.ipc.postMessage('fetch-retry:__ID__:' + (Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 300));
+          }
+          return response;
+        } finally {
+          const rules = (response?.headers.get('X-Rate-Limit-Rules') || 'ip').split(',');
+          const policies = rules.map(rule => {
+            const name = rule.trim();
+            return [response?.headers.get('X-Rate-Limit-' + name), response?.headers.get('X-Rate-Limit-' + name + '-State')];
+          }).filter(pair => pair[0] && pair[1]);
+          window.ipc.postMessage('fetch-finished:__ID__:' + JSON.stringify({request, policies}));
         }
-        return response;
       };
     })();
     "#;
