@@ -1,89 +1,83 @@
+<p align="center">
+  <img src="src/logo_128.png" width="88" alt="">
+</p>
+
 # Prospero
 
-**Five live searches. A fraction of the overhead.**
+**A Windows trade companion for Path of Exile 1 and 2.** Follow live searches, compare prices across currencies, find sellers with several items you need, and turn a Path of Building import into a shopping list. Keep your searches in one window and use global shortcuts while you play.
 
-Prospero is a focused Windows workspace for Path of Exile trade searches. Keep multiple searches open, follow live results, compare prices, and react to listings without managing a wall of browser tabs.
+**[Download Prospero.exe for Windows](https://github.com/nfmous/Prospero/releases/latest/download/Prospero.exe)** · [Release notes](https://github.com/nfmous/Prospero/releases/latest) · [Report an issue](https://github.com/nfmous/Prospero/issues)
 
-In our five-live-search test, Prospero used **about 65% less CPU** and **roughly 25–70% less RAM** than Brave. When minimized to the tray, it dropped to **about 140 MB RAM and near-zero CPU**. These are measurements from our setup, not guaranteed results; usage depends on the machine, searches, and page activity.
+## Start your first search
 
-| Five live searches | Prospero | Brave |
-| --- | ---: | ---: |
-| CPU | ~1.3% | ~3.8% |
-| RAM | ~800 MB | ~1.1–3 GB |
+1. Run **Prospero.exe** and choose an installation folder. The installer can add a Start menu shortcut and start Prospero with Windows. Trade pages use the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+2. Select **PoE1** or **PoE2** in the title bar. In **Sessions**, click **+** to open the official trade site or **+ URL** to paste an existing search.
+3. Choose your league and filters. Start a live search on the trade page if you want alerts for new listings.
+4. Right-click the session in the sidebar to name it, choose a sound and flash color, or adjust its notifications. Click another session to switch searches.
 
-## Why use Prospero?
+Already trading in Chrome, Edge, or Brave? The optional [browser extension](https://github.com/nfmous/Prospero_Chrome/blob/main/INSTALL_CHROME.md) can send trade searches to Prospero. You can also find it under **Options → Storage & integration**.
 
-- **One workspace for your searches.** Open up to 32 trade sessions and move between a grid and a focused view. Sessions show listing prices, live status, and unread activity. New sessions are spaced out to avoid opening every trade page at once.
-- **Live-search alerts you can tune.** Choose sound and flash behavior, cooldown, pulse length, pulse color, and a sound per session. Browse the included sounds, preview them, and mark favorites.
-- **Prices in context.** See the latest and lowest listing prices in the sidebar. Where exchange rates are available, Prospero adds currency conversions and displays the current divine rate. Exchange snapshots can be retained for a chosen period or kept off disk.
-- **Fast hideout travel.** Ctrl-click a trade session to try traveling to the cheapest suitable hideout listing. Set a maximum price in chaos or divine and choose whether Prospero should proceed when a hideout is in demand. An optional threshold-based automatic action is hidden until its in-app key sequence is unlocked.
-- **Search deeper and compare sellers.** Deep Search loads up to 10 pages of matching results through the shared fetch budget. Group loaded listings by seller, see item counts, and use **Alt+Shift+T** to travel to the seller with the most matches. That shortcut also copies a stash-search regex from supported filters in the active trade search and confirms when it has been copied. Automatic copying can be disabled in Settings under Search & travel.
-- **Refresh while playing.** Use **Refresh Search** or global **Ctrl+Shift+R** for the expanded trade. Repeat a teleport to the same seller to click Travel again and highlight the listing. Trade status appears in a transparent toast over the foreground Path of Exile window.
-- **Shopping lists.** Use the Import menu for PoB, PoB2, `pobb.in`, or Better Trading exports, or use Add Item for a trade link. Name a PoB import or leave the name blank for the next “PoB Import N” folder. Organize items in nested folders with drag and drop. Choose modifiers, open a base-only search with Ctrl+click, mark items acquired, and edit links. Lists and folders are saved locally by game.
-- **Problem reports.** The small red Report button at the bottom right opens a 512-character form for reporting features that do not work. Reports are sent only when you choose Send report and allow reporting.
-- **Optional modifier reports.** If a modifier cannot be matched, an inline Report button can send its wording and item context to the Prospero collector so it can be fixed. Prospero asks for consent on the first launch with this feature and sends nothing automatically. Reports exclude webpage content, account names, trade links, full builds, and activity outside the program. Declining can be reconsidered from the Report button.
-- **Reusable loadouts.** Save all, selected, or checked searches as a named loadout. Give loadouts categories, icons, and colors; open one alongside current sessions or replace them.
-- **Flexible session behavior.** Restore sessions on launch, optionally restart live searches, keep only live searches, and set a global or per-session trade view scale.
-- **Tray support.** Closing sends Prospero to the tray by default. Turn off **Settings → Close to tray** if you prefer to exit. Hidden trade views are suspended while Prospero is in the tray.
+## Watch prices across searches
 
-Prospero uses the Microsoft Edge WebView2 runtime for trade pages. It does not require you to keep a separate Chrome, Firefox, or Brave window full of trade tabs open.
+Keep up to **32 sessions** open. The sidebar shows live status, unread activity, and prices as listings arrive. Give high-priority searches a distinctive sound, silence others, or set a cooldown for busy searches. Customize the in-game trade notifications under **Options**.
 
-## Install
+Prospero uses hourly exchange data for the game and league you’re viewing. The rate above the session list shows how much one Divine is worth.
 
-Prospero is currently built for **Windows** and requires the **Microsoft Edge WebView2 Runtime**.
+| Game | Exchange pair | Example at a hypothetical rate |
+| --- | --- | --- |
+| PoE1 | Divine ↔ Chaos | At 150 Chaos per Divine, 75 Chaos is 0.5 Divine. |
+| PoE2 | Divine ↔ Exalted | At 300 Exalted per Divine, 1.5 Divine is 450 Exalted. |
 
-1. Download the release asset named `Prospero.exe` once a release is published.
-2. Run it normally. The executable doubles as the installer and the app.
-3. Choose an installation folder. The default is `%ProgramFiles%\Prospero`; Windows will request administrator permission for that location.
-4. Leave **Add Prospero to the Start menu** checked if you want a shortcut. **Start with Windows** is off by default; enabling it starts Prospero after a 15-second delay.
+**Lowest** compares listings using the available rates. When a rate is missing, Prospero keeps the original asking price and skips comparisons it can’t make reliably. The rates are estimates, and the seller’s listed currency still applies.
 
-The installed directory contains `Prospero.exe` and an extracted `updater.exe`. Your writable settings, sessions, exchange data, and sounds live under `%LOCALAPPDATA%\Prospero` so Prospero does not need to run as administrator. The installer can bring existing `data` and `sounds` folders beside the launch file into that user data folder.
+## Find several items at one hideout
 
-## Updates
+Looking for a batch of maps or several copies of the same item? Run **Deep Search** to load up to 10 pages, including the first. Open **Sellers** to see how many matches each seller has among the loaded results. Click a seller to highlight their listings.
 
-When a public GitHub release source has been configured, Prospero starts its companion updater at launch. If a release tag is newer than the running version and the release contains a `Prospero.exe` asset, the updater shows the release notes for each newer version and asks before installing it. During an approved update it shows download progress, closes Prospero, waits for the process to exit, and replaces the installed executable. A Program Files update requests administrator permission. If replacement fails, the previous executable is restored.
+Press **Alt+Shift+T** to request travel to the seller with the most matches. For supported search filters, Prospero also copies a stash search pattern. Paste it into the stash search box to highlight matching items. You can turn off copying in **Options → Search & travel**.
 
-Supported updates also keep a versioned copy of the original executable and updater in the installation's `backups` folder. If Prospero did not close normally, its next launch can offer an older backup for that run while leaving the installed version in place. The fallback can still detect a newer release. See [UPDATING.md](UPDATING.md) for backup layout and the first-upgrade limitation.
+### Trade shortcuts
 
-Official release builds are configured to check `nfmous/Prospero`. Local builds made without a repository name have release checks disabled. See [UPDATING.md](UPDATING.md) for release packaging and version-tag requirements.
-
-## Build from source
-
-Requirements: Windows, Rust with Cargo, PowerShell 7 (`pwsh`), and the dependencies in `Cargo.lock`. The release script uses Cargo's offline mode, so fetch dependencies first on a machine that has network access.
-
-```powershell
-cargo fetch
-pwsh -File .\tools\build_release.ps1 -GitHubRepo owner/repository
-```
-
-The distributable is `dist\Prospero.exe`. Omit `-GitHubRepo` for a local build with release checks disabled.
-
-### Local development build
-
-```powershell
-pwsh -File .\tools\build_dev.ps1 -Check
-.\dev\Prospero.exe
-```
-
-This builds a separate `dev\Prospero.exe` and runs the Rust and embedded JavaScript checks. The dev app uses its own `dev\data` and `dev\sounds`, so testing does not change an installed copy or the release build. Omit `-Check` for a faster rebuild. Run `pwsh -File .\live.ps1` to rebuild and restart the dev app when Rust source files change.
-
-The dev build also appends trade-result, request, and live-stream events to `dev\data\trade-trace.jsonl`. Each event includes UTC time, trade window, and live or standard source. Request events include status, duration, and available rate-limit headers; stream events show connections, errors, closes, and message sizes. To compare windows minute by minute, run `node .\tools\analyze_trade_trace.js`. This trace stays local under the Git-ignored `dev` folder and grows as searches run.
-
-Development builds also write panic backtraces, abnormal-exit markers, and selected UI events to `dev\data\diagnostics\prospero.log`. This diagnostic code is absent from release builds. To capture an intermittent `ctfmon.exe` unhandled exception while reproducing it, run `pwsh -File .\tools\capture_ctfmon_dev.ps1` in a separate terminal. Pass `-ProcessName Prospero.exe` to capture a native Prospero exception instead. The script obtains Microsoft's signed ProcDump if needed and waits for one exception, writing a small triage dump and monitor log under `dev\data\diagnostics`. Press Ctrl+C to stop monitoring. The dump may contain process memory; keep it local and review it before sharing. This optional monitor is never started or bundled by the release app.
-
-The workflow for changes is **build and test locally → review the diff → request consent to commit → request consent to push or publish a release**. The dev build and its data are ignored by Git.
-
-## Project layout
-
-| Path | Purpose |
+| Shortcut | Action |
 | --- | --- |
-| `src/main.rs` | Trade workspace, sessions, settings, notifications, and app lifecycle |
-| `src/shopping.rs` | PoB item import and approximate trade search generation |
-| `src/installer.rs` | Installer interface, folder choice, and shortcuts |
-| `src/updater.rs` | Release check, update prompt, progress window, and executable replacement |
-| `sounds/` | Sounds embedded into the application and extracted for users |
-| `data/currency_ids.json` | Static item names and IDs used with exchange data; see [data/README.md](data/README.md) for attribution |
-| `tools/build_release.ps1` | Builds a single `Prospero.exe` with the updater embedded |
-| `tools/build_dev.ps1` | Builds and checks the isolated local development app |
+| **Ctrl+Shift+R** | Refresh the active search. |
+| **Ctrl+Shift+T** | Request travel to the cheapest eligible listing in the active search. Change this shortcut in **Options**. |
+| **Ctrl+click a session** | Request travel for that search directly from the sidebar. |
+| **Alt+Shift+T** | Travel to the top seller for the active search. |
+| **Ctrl+mouse wheel** | Zoom the trade page. |
 
-This project is an independent Path of Exile trade companion. Path of Exile trade pages and exchange data are provided by Grinding Gear Games.
+Trade shortcuts work while the game has focus. Keep Prospero open or minimized for live searches. Closing to the system tray suspends trade pages until you reopen the window. Chat macro shortcuts stay active in the tray.
+
+## Save a build or a set of searches
+
+**Shopping** tracks what you still need to buy. Import a PoB or PoB2 build from a code, XML file, or `pobb.in` link. You can also import PoE Better Trading searches or use **+ Add Item** to save a trade link.
+
+- Organize gear in folders, drag items into order, and mark purchases **Acquired**. Each game has its own list.
+- Choose the modifiers that matter for an upgrade. Review the generated filters on the trade site before buying.
+- **Ctrl+click** an imported item to search for its base without changing your saved modifier choices.
+
+**Loadouts** save searches you use together. Save the current search, checked sessions, or everything open. Give the loadout a name, category, icon, and color. Open it alongside your current sessions or replace them.
+
+Under **Options → Launch & window**, choose your starting game and whether to open a loadout, restore the last session, ask first, or start fresh. The **Sessions** settings control whether live searches restart automatically.
+
+## Send chat messages from the game
+
+Open **Macros**, choose **+ Add Macro**, and type a message. With in-game chat closed, click its message button or press its assigned shortcut. Prospero brings the selected game forward, sends one message, and restores the clipboard unless you’ve copied something new.
+
+**Example** — Set **Service price** to `2` and save `Carry for {$}`. With the default **% Party** modifier, the message preview reads `%Carry for 2 Divine`. Change the price once to update every message in that category that uses `{$}`.
+
+- **Right-click a category tab** to change its chat channel, color, name, position, or sent-message timer. Choose **As typed** for commands or messages that already include a prefix.
+- Click **Set hotkey** and press F1–F11 or a combination with Ctrl, Alt, or Shift. Press Backspace to clear a binding or Esc to cancel. Only the selected category listens for shortcuts, so you can reuse keys across categories.
+- Sent rows dim and glow for **10 minutes** by default. **Next** marks the next unused message. You can resend a dimmed row at any time.
+
+Choose a startup category or disable sending entirely under **Options → Chat Macros**.
+
+## Updates and local data
+
+Prospero checks GitHub for updates at launch and shows the release notes before asking to install. You can also download the latest executable above and run it over your existing installation. See [Update recovery](UPDATING.md#versioned-backups-and-recovery) for backup details.
+
+Settings, sessions, shopping lists, macros, and sounds live under `%LOCALAPPDATA%\Prospero`. You can choose how long to keep exchange data in **Options**. In-app reports are optional and require your permission. Use **Report** for a problem or the button beside an unmatched modifier to send its wording and item details.
+
+---
+
+Prospero is an independent project. Grinding Gear Games provides the official trade pages and exchange data. [Data credits](data/README.md) · [MIT license](LICENSE)

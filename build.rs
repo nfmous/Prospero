@@ -1,4 +1,12 @@
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(local_session)");
+    if std::env::var("PROFILE").as_deref() == Ok("debug") {
+        let source = "dev/components/session.rs";
+        println!("cargo:rerun-if-changed={source}");
+        if std::path::Path::new(source).is_file() {
+            println!("cargo:rustc-cfg=local_session");
+        }
+    }
     println!("cargo:rerun-if-env-changed=PROSPERO_UPDATER_PAYLOAD");
     println!("cargo:rerun-if-env-changed=PROSPERO_GITHUB_REPO");
     let out=std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));

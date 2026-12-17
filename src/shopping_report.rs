@@ -38,6 +38,19 @@ pub fn send(item:&Value,index:usize)->Result<(),String>{
     send_body(&body)
 }
 
+#[cfg(debug_assertions)]
+pub fn price_payload(item:&Value,index:usize)->Result<Value,String>{
+    let mut body=payload(item,index)?;
+    let modifier=body["modifier_text"].as_str().ok_or("Missing modifier")?;
+    body["modifier_text"]=json!(format!("[in-dev] {}",limit(modifier,291)));
+    Ok(body)
+}
+
+#[cfg(debug_assertions)]
+pub fn send_price(item:&Value,index:usize)->Result<(),String>{
+    send_body(&price_payload(item,index)?)
+}
+
 pub fn feedback_payload(message:&str,game:&str)->Result<Value,String>{
     let message=message.trim();
     if message.is_empty()||message.chars().count()>512{return Err("Enter a report of up to 512 characters".into())}
@@ -75,5 +88,13 @@ fn send_body(body:&Value)->Result<(),String>{
         assert!(report.get("item_name").is_none());
         assert!(feedback_payload(&"a".repeat(513),"poe2").is_err());
         assert!(feedback_payload("   ","poe1").is_err());
+    }
+    #[cfg(debug_assertions)]
+    #[test] fn price_report_marks_its_source(){
+        let item=json!({"game":"poe1","title":"Diamond Flask","base":"Diamond Flask","mods":["40% increased Critical Strike Multiplier during Effect"],"mod_groups":["explicit"],"selected_mods":[0]});
+        let report=price_payload(&item,0).unwrap();
+        assert_eq!(report["modifier_text"],"[in-dev] 40% increased Critical Strike Multiplier during Effect");
+        assert_eq!(report["modifier_group"],"explicit");
+        assert_eq!(report["selected_count"],1);
     }
 }

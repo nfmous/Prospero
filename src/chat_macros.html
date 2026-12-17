@@ -1,0 +1,101 @@
+<style>
+#macros-button[aria-expanded=true], #macros-view .selected {color:#f8deb0;border-color:#b99760;background:#373025}
+#macros-view {position:fixed;inset:72px 0 0;z-index:60;background:#15171b;overflow:auto;font:13px "Segoe UI",sans-serif;color:#d6dbe2}
+#macros-view .macro-content {width:min(1100px,100%);margin:auto;padding:22px clamp(12px,3vw,40px) 58px}
+#macros-view header, #macro-categories, #macro-tools, #macro-list>div {display:flex;align-items:center;gap:7px}
+#macros-view header {flex-wrap:wrap;border-bottom:1px solid #494038;padding-bottom:13px;gap:12px}
+#macros-view h2 {font-size:19px;color:#e3c78d;font-weight:600;margin:0 auto 0 0}
+#macro-categories {flex:1 1 240px;justify-content:flex-end;flex-wrap:wrap}
+#macro-categories button.tinted {background:color-mix(in srgb,var(--tab-color) 18%,#1d2128);border-color:color-mix(in srgb,var(--tab-color) 65%,#555);color:#f4f6f9}
+#macro-categories button.tinted.selected {background:color-mix(in srgb,var(--tab-color) 34%,#14161a);border-color:var(--tab-color);box-shadow:inset 0 -3px var(--tab-color);font-weight:600}
+#macros-view button {border:1px solid #454b54;background:#242932;color:#d7dce4;border-radius:5px;cursor:pointer;padding:7px 10px;font:inherit;overflow-wrap:anywhere}
+#macros-view button:hover:enabled {background:#343b46;border-color:#747f8d;color:white}
+#macros-view button:disabled {opacity:.46;cursor:default}
+#macros-view button:focus-visible {outline:2px solid #d2ae74;outline-offset:1px}
+#macros-view button.danger:hover:enabled {background:#743635;border-color:#ba6a65}
+#macro-tools {flex-wrap:wrap;justify-content:flex-end;margin:11px 0 16px}
+#macro-tools button {font-size:12px;padding:5px 9px}
+#macro-target {margin-right:auto;color:#aeb6c0}
+#macro-tools label,#macro-category-menu label {display:flex;align-items:center;gap:7px}
+#macro-price,#macro-prefix,#macro-duration {padding:5px 7px;font:inherit;background:#151a20;color:#f0f2f4;border:1px solid #59616c;border-radius:5px}
+#macro-prefix,#macro-duration {width:116px}
+#macro-price {width:79px;text-align:right;font-variant-numeric:tabular-nums}
+#macro-price:invalid {border-color:#dc7d71}
+#macro-tools .currency {color:#e3c78d;margin-right:7px}
+#macro-category-menu {position:fixed;z-index:80;width:260px;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);overflow:auto;padding:12px;background:#252a31;border:1px solid #786549;border-radius:7px;box-shadow:0 10px 28px #000b}
+#macro-category-menu strong {display:block;color:#e3c78d;overflow-wrap:anywhere;margin-bottom:9px}
+#macro-category-menu label {justify-content:space-between;margin:8px 0}
+#macro-category-menu .actions {display:flex;gap:6px}
+#macro-category-menu .actions button {flex:1;font-size:12px;padding:6px 7px}
+#macro-category-menu .swatch {display:flex;gap:7px;align-items:center}
+#macro-category-menu #macro-reset {font-size:12px;padding:4px 8px}
+#macro-color {width:55px;height:28px;cursor:pointer;padding:1px;background:#171b20;border:1px solid #59616c;border-radius:4px}
+#macro-category-menu .divider {border-top:1px solid #474d55;margin:11px 0}
+#macro-list {display:grid;gap:8px}
+#macro-list>div {border:1px solid #363c44;background:#1d2128;padding:8px;border-radius:7px}
+#macro-list .message {flex:1;min-width:0;align-self:stretch;text-align:left;background:#292a2d;color:#f3dfbb;border-color:#68563e;padding:10px 13px;white-space:pre-wrap;font-size:14px}
+#macro-list .message:hover:enabled,#macros-view #macro-add:hover {background:#43392b;border-color:#bc9b68}
+#macro-list>div.sent {background:#25292c;border-color:#729f9b;box-shadow:0 0 9px #6db5ab45,inset 0 0 9px #6db5ab15}
+#macro-list>div.sent button {filter:grayscale(.85);opacity:.74}
+#macro-list>div.sent button:is(:hover,:focus-visible):enabled {filter:none;opacity:1}
+#macro-list>div.next {border-color:#ad8851}
+#macro-list>div.next .message {background:#3b3022;border-color:#d2ad70;color:#ffe2ae}
+#macro-list>div:is(.sent,.next) .message {position:relative;padding-right:76px}
+#macro-list>div:is(.sent,.next) .message::after {position:absolute;right:10px;top:50%;transform:translateY(-50%);font:600 11px "Segoe UI",sans-serif;letter-spacing:.04em}
+#macro-list>div.sent .message::after {content:"✓ SENT";color:#c9dddc}
+#macro-list>div.next .message::after {content:"NEXT →";color:#f4c778}
+#macro-list .binding {width:135px;font-size:12px;color:#b6c8db}
+#macros-view #macro-add {margin-top:13px;color:#f5dbaf;border-color:#8c7047;background:#342d24;padding:9px 16px}
+#macro-status,#macro-warning {color:#efab98;white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}
+#macro-list .unavailable {color:#efab98;border-color:#a25f54}
+#macro-list p {color:#adb6c0;line-height:1.6;margin:0}
+@media(max-width:620px){
+  #titlebar {gap:3px} #app-logo {width:36px;height:36px} #brand-name {display:none}
+  #game-selector {margin-right:1px} #game-selector button,#options-button,#macros-button {padding:5px}
+  #titlebar .window-button {width:29px}
+  #macro-list>div {flex-wrap:wrap} #macro-list .message {flex-basis:100%} #macro-list .binding {flex:1}
+}
+</style>
+<section id="macros-view" hidden aria-label="Chat Macros">
+  <div class="macro-content">
+    <header><h2>Chat Macros</h2><nav id="macro-categories" aria-label="Categories"></nav>
+      <button id="macro-create">+ Category</button><button id="macro-close" title="Back to trades (Esc)">✕</button>
+    </header>
+    <div id="macro-tools">
+      <span id="macro-target"></span>
+      <label>Service price <input id="macro-price" type="text" inputmode="decimal" maxlength="16" autocomplete="off" spellcheck="false" placeholder="—" aria-label="Service price in Divine" title="Use {$} in a message to insert this price in Divine"><span class="currency">Divine</span></label>
+      <button id="macro-customize" aria-haspopup="dialog" aria-expanded="false" title="Category settings · Right-click any category tab"></button>
+    </div>
+    <div id="macro-category-menu" role="dialog" aria-labelledby="macro-menu-name" hidden>
+      <strong id="macro-menu-name"></strong>
+      <label for="macro-prefix">Chat modifier
+        <select id="macro-prefix">
+          <option value="%">% Party</option><option value="#"># Global</option>
+          <option value="$">$ Trade</option><option value="&amp;">&amp; Guild</option>
+          <option value="@">@ Whisper</option><option value="/">/ Command</option>
+          <option value="">As typed</option>
+        </select>
+      </label>
+      <label for="macro-duration">Dim sent rows
+        <select id="macro-duration">
+          <option value="0">Off</option>
+          <option value="15">15 seconds</option><option value="30">30 seconds</option>
+          <option value="60">1 minute</option><option value="120">2 minutes</option>
+          <option value="300">5 minutes</option><option value="600" selected>10 minutes</option>
+          <option value="900">15 minutes</option><option value="1200">20 minutes</option>
+          <option value="1800">30 minutes</option><option value="2700">45 minutes</option>
+          <option value="3600">1 hour</option><option value="7200">2 hours</option>
+          <option value="custom">Custom…</option>
+        </select>
+      </label>
+      <div class="swatch"><label for="macro-color" style="flex:1">Tab color <input id="macro-color" type="color"></label><button id="macro-reset">Reset</button></div>
+      <div class="divider"></div>
+      <div class="actions"><button id="macro-left">← Move left</button><button id="macro-right">Move right →</button></div>
+      <div class="actions" style="margin-top:6px"><button id="macro-rename">Rename</button><button id="macro-delete" class="danger">Delete category</button></div>
+    </div>
+    <div id="macro-warning"></div>
+    <div id="macro-status" role="status"></div>
+    <div id="macro-list"></div>
+    <button id="macro-add">+ Add Macro</button>
+  </div>
+</section>

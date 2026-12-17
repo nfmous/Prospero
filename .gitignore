@@ -1,6 +1,8 @@
 /target/
 /dist/
 /dev/
+/data/chat-macros.json
+/data/chat-macros.json.tmp
 /.prospero-profile/
 /sounds/favorites.json
 /reporting/wrangler.jsonc

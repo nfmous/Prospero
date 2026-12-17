@@ -1,22 +1,36 @@
 # Changelog
 
+## 0.7.2 — 2026-12-17
+
+### Chat macros
+
+- Open **Macros** to save messages and send them with a click or a global hotkey. Only the selected category’s hotkeys are active, so you can reuse the same keys in different categories.
+- Right-click a category to choose its color and chat channel. New categories default to **% Party**. The message button previews what you’ll send.
+- Set **Service price** once and use `{$}` in your messages. For example, `Carry for {$}` with a price of `2` becomes `%Carry for 2 Divine` in party chat.
+- Sent messages dim for 10 minutes by default. **Next** points to the next unused message. Change the timer per category, or turn it off.
+- Choose your startup category or disable macros in **Options → Chat Macros**.
+
+### Trade and Shopping
+
+- Fixed missing PoE2 prices in trade panels. PoE2 now uses Divine and Exalted for conversions and lowest-price comparisons. PoE1 continues to use Divine and Chaos.
+- Improved matching for crafted wand trigger modifiers and flask item rarity when importing a build into Shopping.
+
+## 0.7.1 — 2026-12-05
+
+- Deep Search spaces out page loads, tracks the seller with the most matches, and shows a countdown when the trade site asks you to wait.
+- Copied stash searches use shorter patterns for map modifiers and exclusions.
+
 ## 0.7.0 — 2026-12-03
 
-### Major CPU and memory optimization pass
+- Reduced CPU and memory use with multiple searches open and improved responsiveness during frequent live alerts.
+- Choose whether to preview and restore the previous session, restore automatically, or start fresh.
+- Corrected map tier and area level matching in copied stash searches.
 
-- Replaced fixed two-second trade-page header and profile-bar scans with updates triggered by relevant page changes. Open searches no longer repeat those full DOM scans while idle, including views hidden behind another session.
-- Kept unchanged session rows and loadout checkboxes attached to the sidebar instead of rebuilding them for every live-search ping or fetch-queue update. This reduces DOM allocation and layout work while preserving control focus.
-- Added a bounded cache for notification sounds. Repeated pings reuse validated, encoded audio instead of rescanning the sound directory, reading the file, and encoding it each time; an edited sound is reloaded.
-- Prepared trade modifier templates once per Shopping operation instead of normalizing every template for every modifier comparison. PoB imports and regenerated links retain the same matching behavior with less repeated CPU work.
+## 0.6.0–0.6.4 — 2026-12-03 to 2026-12-04
 
-### Startup session choice
-
-- Added **Startup action** in Settings: **Prompt to restore** (the default), **Restore session automatically**, or **Do not restore**. The separate session-saving option still controls whether the last sessions are available at launch.
-- The restore prompt previews the session icons and titles as slim tiles in a three-column, two-row grid, filling left to right before moving down. With more than six sessions, the final tile becomes **& More**; hover or focus it to see the remaining titles. Choose **Restore sessions** or **Start fresh** before any queued session opens.
-
-### Trade regex correction
-
-- Corrected map-tier and area-level regex labels to match the in-game stash text, with a regression check for tier filtering.
+- Added named Path of Building imports, PoE Better Trading imports, nested Shopping folders, and drag-and-drop organization. Improved the Shopping toolbar and Import menu.
+- **Alt+Shift+T** can copy a stash search pattern when you travel to the seller with the most matches. You can disable this in **Options → Search & travel**.
+- Improved matching for map rarity, excluded modifiers, and Originator’s Memories.
 
 ## 0.5.2 — 2026-12-02
 
@@ -31,17 +45,14 @@
 ### Modifier matching and reports
 
 - Improved matching for block chance, nearby enemy resistance, Strength-based damage and accuracy wording, Aspect of the Crab, flask movement speed, and reduced or less flask duration. Wrapped PoB modifier lines are joined before matching, and trade stats with different signed wording can still be found.
-- Added an inline **Report** button beside a modifier that Shopping cannot match. Each click sends one report to the Prospero collector; successful buttons show **Sent**, while failures show the reason and can be retried. Reporting never retries automatically.
-- Added a Cloudflare Worker and D1 report table with one row per accepted click and an administrator-protected CSV export. Reports contain the modifier text and group, item name and base, PoE game, selected modifier count, and app version. They exclude webpage content, account names, trade links, full builds, local logs, and activity outside Prospero.
-- On the first launch with reporting, Prospero asks whether the user allows sending reports to the external collector. The answer is saved locally. Declining sends nothing; the prompt reappears only if the user later clicks **Report**. Allowing reports does not send anything until a Report click.
+- Added a **Report** button beside unmatched modifiers. With your permission, it sends the modifier wording, item name and base, modifier group, game, selected modifier count, and app version.
+- Reports are optional. You can decline the initial request and reconsider later by clicking **Report**.
 
 ### Window placement
 
 - A first-time main window opens centered on the primary monitor. Settings continues to restore its saved position relative to Prospero.
 - Installer and updater windows open centered over Prospero when it is available, then remember their positions for later runs. They are placed before becoming visible, avoiding a flash at Windows' default location. If Prospero is unavailable, they restore their saved screen position or start centered on the primary monitor.
 - Installer and updater dialogs are owned by their respective windows so they open with them. The installer folder picker is owned by the installer. The updater remains in Windows' topmost layer and raises itself when focused.
-
-The release remains a single `Prospero.exe` with the updater embedded. The report collector is hosted separately and requires no setup by end users.
 
 ## 0.5.0 — 2026-12-02
 
@@ -60,7 +71,7 @@ The release remains a single `Prospero.exe` with the updater embedded. The repor
 - Automatically generated searches still start with up to four matching modifiers. Users can now select up to 20 modifiers themselves. The former four-filter limit incorrectly marked later selections, often crafted modifiers, as unmatched. Regression checks cover crafted Ignite and combined Fire and Chaos Resistance filters.
 - For negative or multi-value modifiers where a single numeric threshold would be ambiguous, Shopping includes the matching trade stat without an inferred bound. Review generated filters on the official trade site before buying.
 
-The release remains a single `Prospero.exe` with the updater embedded. Browser-extension development features remain unavailable in release builds.
+The release remains a single `Prospero.exe` with the updater embedded.
 
 ## 0.4.3 — 2026-12-02
 
@@ -73,11 +84,6 @@ The release remains a single `Prospero.exe` with the updater embedded. Browser-e
 - Toast text can use a selected font family, size, bold, and italic style. Unavailable-item and teleport messages can each override the default font independently.
 - Added separate color controls for item, action, and seller text, plus a general trade ping sound and a separate error sound. Sound choices can be previewed and are saved with the other settings.
 - The native toast and settings preview now fit their width to the message text. The game toast remains horizontally centered and limits its width to the game window.
-
-### Development diagnostics
-
-- Debug builds now append panic backtraces, startup markers for a previous abnormal exit, and key settings and trade-status events to ignored `dev/data/diagnostics/prospero.log`. This logger is excluded from release builds.
-- Added an optional development-only `ctfmon.exe` exception capture script. It downloads and verifies Microsoft's ProcDump, then records one small triage dump under ignored `dev/data/diagnostics/` when run during a reproduction. It does not change Windows Error Reporting or install a system-wide debugger, and ProcDump is not packaged with Prospero.
 
 ## 0.4.2 — 2026-12-01
 
@@ -108,7 +114,7 @@ The release remains a single `Prospero.exe` with the updater embedded. Browser-e
 - Deep Search waits at least one second after a page has loaded before requesting the next one. Trade fetches still pass through Prospero's shared pacing and rate-limit queue across all sessions. The run stops at its page cap, when results run out, when the search changes, or when the button is pressed again.
 - Added a **Sellers** view that groups currently loaded matching listings by seller and shows each seller's item count. Selecting a seller highlights their listings; the top-seller control displays the leading count.
 - Seller counts use unique loaded listing IDs and omit expired and exchange rows. The panel orders sellers by the number of matching items currently visible to Prospero; it updates as new results arrive.
-- Added **Alt+Shift+T** to travel to the seller with the most loaded matching listings. The usual travel price threshold and in-demand confirmation settings still apply. Counts are based on loaded results, so Deep Search can reveal more matches.
+- Added **Alt+Shift+T** to travel to the seller with the most loaded matching listings. The in-demand confirmation setting still applies. Counts are based on loaded results, so Deep Search can reveal more matches.
 - The top-seller shortcut is reserved separately from the configurable active-trade teleport shortcut in Options, avoiding a collision between the two actions.
 
 ### Refresh and travel
@@ -126,12 +132,11 @@ The release remains a single `Prospero.exe` with the updater embedded. Browser-e
 - Trade actions, search refreshes, and Deep Search progress now send short status messages to the in-game toast as well as the trade window. The overlay hides when the game is not foreground or when its four-second message expires.
 - The toast is drawn natively with a transparent surrounding area, fixing the large white background seen with the earlier WebView overlay.
 
-### Branding and development
+### Branding
 
-- Replaced the app's window, taskbar, installer, and updater artwork with assets derived from the new root `prospero_logo.png`. The source logo and required generated sizes are tracked so future builds retain the branding.
-- Expanded development checks for seller grouping, travel selection, and Deep Search page pacing and limits. Development trade traces remain in ignored `dev/data/` and are excluded from the release.
+- Updated Prospero’s artwork in the app, taskbar, installer, and updater.
 
-The release remains a single `Prospero.exe` with its updater embedded. Shopping-list and browser-extension development features remain unavailable in release builds.
+The release remains a single `Prospero.exe` with its updater embedded.
 
 ## 0.3.0 — 2026-11-30
 
@@ -152,8 +157,6 @@ The release remains a single `Prospero.exe` with its updater embedded. Shopping-
 
 - The updater displays release notes for versions newer than the installed version before asking to install an update.
 - The updater shows progress in its own window and handles updates in Program Files with administrator permission.
-
-Shopping-list and browser-extension development features remain unavailable in release builds.
 
 ## 0.2.4 — 2026-11-28
 
@@ -182,6 +185,5 @@ Shopping-list and browser-extension development features remain unavailable in r
 - Added a queue that rotates between busy searches instead of dropping requests. When the trade server returns `Retry-After`, pending fetches wait for the server's pause to end.
 - Added a live **Current Rate per Minute** meter at the bottom of Trade Sessions. It changes from grey to red as it approaches the budget and explains the rate limit on hover.
 - Added **Prioritized** and **Slowed** labels beside searches with pending fetches, showing which search is next and which requests are waiting.
-- Added detailed trade tracing to development builds for diagnosing rate limits. Release builds exclude the trace writer and its injected tracking script.
 
 The budget applies to requests Prospero controls. Other programs sharing the same IP address can still use part of the server's allowance. Under heavy activity, queued listings can arrive later than the live notification.

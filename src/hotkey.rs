@@ -9,11 +9,23 @@ const REFRESH_HOTKEY_ID:i32=0x5054;
 #[cfg(debug_assertions)] const PRICE_HOTKEY_ID:i32=0x5055;
 #[cfg(debug_assertions)] const PRICE_LOCKED_HOTKEY_ID:i32=0x5056;
 const SUBCLASS_ID:usize=2;
+const FIRST_MACRO_ID:i32=0x5100;
 
 #[derive(Clone,PartialEq,Eq)]
 pub struct Hotkey {pub label:String,modifiers:HOT_KEY_MODIFIERS,key:u32}
+impl Hotkey {
+    pub fn key_code(&self)->u16 {self.key as u16}
+}
 
 pub fn parse(value:&str)->Option<Hotkey>{
+    parse_binding(value,false)
+}
+
+pub fn parse_macro(value:&str)->Option<Hotkey>{
+    parse_binding(value,true)
+}
+
+fn parse_binding(value:&str,allow_function_key:bool)->Option<Hotkey>{
     let mut ctrl=false;let mut shift=false;let mut alt=false;let mut key=None;
     for part in value.split('+'){
         let part=part.trim().to_ascii_uppercase();
@@ -31,8 +43,8 @@ pub fn parse(value:&str)->Option<Hotkey>{
             _=>return None,
         }
     }
-    if !(ctrl||shift||alt){return None}
     let key=key?;
+    if !(ctrl||shift||alt||allow_function_key&&(0x70..=0x7b).contains(&key)){return None}
     let mut modifiers=MOD_NOREPEAT;
     let mut label=Vec::new();
     if ctrl{modifiers|=MOD_CONTROL;label.push("Ctrl")}
@@ -43,13 +55,39 @@ pub fn parse(value:&str)->Option<Hotkey>{
     Some(Hotkey{label:label.join("+"),modifiers,key})
 }
 
-pub struct Guard {hwnd:HWND,_proxy:Box<EventLoopProxy<Command>>,active:Option<Hotkey>,seller_active:bool,refresh_active:bool,#[cfg(debug_assertions)] price_active:bool,#[cfg(debug_assertions)] price_locked_active:bool}
+pub struct Guard {hwnd:HWND,_proxy:Box<EventLoopProxy<Command>>,active:Option<Hotkey>,seller_active:bool,refresh_active:bool,#[cfg(debug_assertions)] price_active:bool,#[cfg(debug_assertions)] price_locked_active:bool,
+    macros:Vec<(i32,Hotkey)>,next_macro_id:i32}
 impl Guard {
     pub fn new(window:&Window,proxy:EventLoopProxy<Command>)->Result<Self,String>{
         let hwnd=HWND(window.hwnd() as _);
         let proxy=Box::new(proxy);
         if !unsafe{SetWindowSubclass(hwnd,Some(hotkey_proc),SUBCLASS_ID,&*proxy as *const _ as usize)}.as_bool(){return Err("Could not receive global hotkeys".into())}
-        Ok(Self{hwnd,_proxy:proxy,active:None,seller_active:false,refresh_active:false,#[cfg(debug_assertions)] price_active:false,#[cfg(debug_assertions)] price_locked_active:false})
+        Ok(Self{hwnd,_proxy:proxy,active:None,seller_active:false,refresh_active:false,#[cfg(debug_assertions)] price_active:false,#[cfg(debug_assertions)] price_locked_active:false,
+            macros:Vec::new(),next_macro_id:FIRST_MACRO_ID})
+    }
+    pub fn macro_binding(&self,id:i32)->Option<&Hotkey>{
+        self.macros.iter().find(|entry|entry.0==id).map(|entry|&entry.1)
+    }
+    pub fn retain_macros(&mut self,keep:impl Fn(&str)->bool){
+        self.macros.retain(|(id,key)|{
+            if keep(&key.label){return true}
+            let _=unsafe{UnregisterHotKey(Some(self.hwnd),*id)};
+            false
+        });
+    }
+    pub fn register_macro(&mut self,binding:Hotkey)->Result<(),String>{
+        if self.macros.iter().any(|(_,key)|key==&binding){return Ok(())}
+        // Avoid recycling an ID while an old WM_HOTKEY could still be queued.
+        for _ in FIRST_MACRO_ID..0xc000 {
+            let id=self.next_macro_id;
+            self.next_macro_id=if id==0xbfff{FIRST_MACRO_ID}else{id+1};
+            if self.macro_binding(id).is_some(){continue}
+            unsafe{RegisterHotKey(Some(self.hwnd),id,binding.modifiers,binding.key)}
+                .map_err(|_|format!("{} is unavailable. Choose another shortcut.",binding.label))?;
+            self.macros.push((id,binding));
+            return Ok(())
+        }
+        Err("No global shortcut slots available".into())
     }
     pub fn register(&mut self,hotkey:Hotkey)->Result<(),String>{
         if hotkey.label=="Shift+Alt+T"{return Err("Alt+Shift+T is reserved for travel to the seller with the most matching listings".into())}
@@ -88,9 +126,14 @@ impl Guard {
         }
     }
 }
-impl Drop for Guard {fn drop(&mut self){unsafe{if self.active.is_some(){let _=UnregisterHotKey(Some(self.hwnd),HOTKEY_ID);}if self.seller_active{let _=UnregisterHotKey(Some(self.hwnd),SELLER_HOTKEY_ID);}if self.refresh_active{let _=UnregisterHotKey(Some(self.hwnd),REFRESH_HOTKEY_ID);}#[cfg(debug_assertions)] if self.price_active{let _=UnregisterHotKey(Some(self.hwnd),PRICE_HOTKEY_ID);}#[cfg(debug_assertions)] if self.price_locked_active{let _=UnregisterHotKey(Some(self.hwnd),PRICE_LOCKED_HOTKEY_ID);}let _=RemoveWindowSubclass(self.hwnd,Some(hotkey_proc),SUBCLASS_ID);}}}
+impl Drop for Guard {fn drop(&mut self){self.retain_macros(|_|false);unsafe{if self.active.is_some(){let _=UnregisterHotKey(Some(self.hwnd),HOTKEY_ID);}if self.seller_active{let _=UnregisterHotKey(Some(self.hwnd),SELLER_HOTKEY_ID);}if self.refresh_active{let _=UnregisterHotKey(Some(self.hwnd),REFRESH_HOTKEY_ID);}#[cfg(debug_assertions)] if self.price_active{let _=UnregisterHotKey(Some(self.hwnd),PRICE_HOTKEY_ID);}#[cfg(debug_assertions)] if self.price_locked_active{let _=UnregisterHotKey(Some(self.hwnd),PRICE_LOCKED_HOTKEY_ID);}let _=RemoveWindowSubclass(self.hwnd,Some(hotkey_proc),SUBCLASS_ID);}}}
 
 unsafe extern "system" fn hotkey_proc(hwnd:HWND,message:u32,wparam:WPARAM,lparam:LPARAM,_subclass:usize,reference:usize)->LRESULT{
+    if message==WM_HOTKEY&&(FIRST_MACRO_ID as usize..0xc000).contains(&wparam.0){
+        let proxy=&*(reference as *const EventLoopProxy<Command>);
+        let _=proxy.send_event(Command::MacroHotkey(wparam.0 as i32));
+        return LRESULT(0)
+    }
     if message==WM_HOTKEY&&wparam.0==HOTKEY_ID as usize{
         let proxy=&*(reference as *const EventLoopProxy<Command>);
         let _=proxy.send_event(Command::HotkeyTravel);

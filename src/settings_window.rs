@@ -1,5 +1,5 @@
 use tao::{dpi::LogicalSize,event_loop::{EventLoopProxy,EventLoopWindowTarget},platform::windows::{WindowBuilderExtWindows,WindowExtWindows},window::{Window,WindowBuilder}};
-use wry::{WebView,WebViewBuilder};
+use wry::{WebContext,WebView,WebViewBuilder};
 use base64::Engine;
 use crate::Command;
 use crate::window_state::WindowState;
@@ -7,7 +7,7 @@ use crate::window_state::WindowState;
 pub struct SettingsWindow { view: WebView, pub window: Window }
 
 impl SettingsWindow {
-    pub fn new(target: &EventLoopWindowTarget<Command>, proxy: EventLoopProxy<Command>, owner: &Window, positions: &WindowState) -> Result<Self,String> {
+    pub fn new(target: &EventLoopWindowTarget<Command>, proxy: EventLoopProxy<Command>, owner: &Window, positions: &WindowState, context: &mut WebContext) -> Result<Self,String> {
         let icon=tao::window::Icon::from_rgba(include_bytes!("logo_64.rgba").to_vec(),64,64).ok();
         let window=WindowBuilder::new().with_title("Prospero Settings").with_window_icon(icon)
             .with_owner_window(owner.hwnd())
@@ -17,13 +17,15 @@ impl SettingsWindow {
         positions.place_settings(&window,owner);
         let logo=base64::engine::general_purpose::STANDARD.encode(include_bytes!("logo_64.png"));
         let html=HTML.replace("__LOGO_DATA__",&logo);
-        let view=WebViewBuilder::new().with_html(html).with_ipc_handler(move |message| {
+        let view=WebViewBuilder::new_with_web_context(context).with_html(html).with_ipc_handler(move |message| {
             let body=message.body();
             if body.len()<=8192 {let _=proxy.send_event(Command::SettingsAction(body.to_string()));}
         }).build(&window).map_err(|error|error.to_string())?;
         window.set_visible(true);
         Ok(Self{window,view})
     }
+
+    pub fn conflict(&self) { let _=self.view.evaluate_script("window.travelConflict()"); }
 
     pub fn sync(&self, state: &serde_json::Value) {
         if let Ok(json)=serde_json::to_string(state) {let _=self.view.evaluate_script(&format!("window.setSettings({json})"));}
@@ -37,6 +39,9 @@ pub fn decode_action(body: &str) -> Option<Command> {
     let string=||val.as_str().map(str::to_string);
     let boolean=||val.as_bool();
     Some(match key {
+        "macros_enabled"=>Command::MacroAction(crate::chat_macros::Action::Enable{enabled:boolean()?}),
+        "macro_startup"=>Command::MacroAction(crate::chat_macros::Action::Startup{name:string()?}),
+        "travel_record"=>Command::Recording(true,boolean()?),
         "default_game"=>Command::DefaultGame(string()?),
         "startup_action"=>Command::StartupAction(string()?),
         "startup_loadout"=>Command::StartupLoadout(if val.is_null(){None}else{Some(val.as_u64()?)}),
@@ -67,6 +72,10 @@ const HTML:&str=r##"<!doctype html><html><head><meta charset="utf-8"><meta name=
 <div class="panel"><h2>Search &amp; travel</h2><div class="row"><label for="deep_search_pages">Deep Search pages</label><select id="deep_search_pages"></select></div><div class="row"><label for="travel_hotkey">Teleport hotkey</label><input id="travel_hotkey" type="text" readonly title="Click, then press Ctrl, Shift, or Alt with a letter, digit, or F key"></div><div class="row"><label for="teleport_anyway">Teleport anyway if in demand</label><input id="teleport_anyway" type="checkbox"></div><div class="row"><label for="copy_trade_regex">Copy search regex on top seller teleport</label><input id="copy_trade_regex" type="checkbox"></div><p class="hint" id="hotkey_status">Click the shortcut and press a new combination.</p></div>
 <div class="panel"><h2>Search notifications</h2><div class="row"><label for="notification_mode">Mode</label><select id="notification_mode"><option value="sound-flash">Sound + flash</option><option value="flash">Flash only</option><option value="sound">Ping only</option></select></div><div class="row"><label for="notification_cooldown">Cooldown</label><select id="notification_cooldown"><option value="0">None</option><option value="5">5 seconds</option><option value="10">10 seconds</option><option value="15">15 seconds</option><option value="30">30 seconds</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option></select></div></div>
 <div class="panel"><h2>Sessions</h2><div class="row"><label for="keep_sessions">Save sessions for startup</label><input id="keep_sessions" type="checkbox"></div><div class="row"><label for="restart_live">Restart live searches</label><input id="restart_live" type="checkbox"></div><div class="row"><label for="only_live">Keep only live searches</label><input id="only_live" type="checkbox"></div></div>
+<div class="panel wide"><h2>Chat Macros</h2>
+<div class="row"><label for="macros_enabled">Enable chat macros and global hotkeys</label><input id="macros_enabled" type="checkbox"></div>
+<div class="row"><label for="macro_startup">Startup category</label><select id="macro_startup"></select></div>
+<p class="hint" id="macro_error"></p></div>
 <div class="panel wide"><h2>Storage &amp; integration</h2><div class="row"><label for="retention">Keep exchange data</label><select id="retention"><option value="0">Don't keep on disk</option><option value="1">1 hour</option><option value="24">24 hours</option><option value="168">7 days</option><option value="720">30 days</option></select></div><div class="row"><span id="data_usage">Stored snapshots: 0 · 0 B</span><button id="extension" class="secondary">Browser extension…</button></div></div>
 </div></section>
 <section id="toasts" class="page"><div class="stack">
@@ -89,11 +98,22 @@ function saveToast(){send('toast',state.toast);renderPreview()}
 function renderPreview(){if(!state)return;$('preview').hidden=!previewEnabled;if(!previewEnabled)return;const kind=$('preview_kind').value,style=kind==='teleport'?(state.toast.teleport||state.toast.base):kind==='unavailable'?(state.toast.unavailable||state.toast.base):state.toast.base;const node=$('toast');node.style.fontFamily=style.family;node.style.fontSize=style.size+'px';node.style.fontWeight=style.bold?'700':'400';node.style.fontStyle=style.italic?'italic':'normal';let segments=kind==='teleport'?[['Teleporting to ','action'],['@ExampleSeller','user']]:kind==='unavailable'?[['Item','item'],[' no longer available','action']]:[['Search refreshed','action']];node.replaceChildren(...segments.map(([text,part])=>{let span=document.createElement('span');span.textContent=text;span.style.color=state.toast[part+'_color'];return span}))}
 window.setSettings=next=>{state=next;for(const key of ['default_game','startup_action','deep_search_pages','notification_mode','notification_cooldown','retention'])$(key).value=String(next[key]);for(const key of ['close_to_tray','always_on_top','teleport_anyway','copy_trade_regex','keep_sessions','restart_live','only_live'])$(key).checked=!!next[key];$('restart_live').disabled=!next.keep_sessions;$('only_live').disabled=!next.keep_sessions;$('travel_hotkey').value=next.travel_hotkey;$('hotkey_status').textContent=next.hotkey_error||'Click the shortcut and press a new combination.';$('hotkey_status').style.color=next.hotkey_error?'#e69a8d':'';let source=$('startup_loadout');source.replaceChildren();let last=document.createElement('option');last.value='';last.textContent='Last session';source.append(last);for(const item of next.loadouts){let option=document.createElement('option');option.value=String(item.id);option.textContent=item.name;source.append(option)}source.value=next.startup_loadout===null?'':String(next.startup_loadout);$('data_usage').textContent='Stored snapshots: '+next.snapshot_count+' · '+next.snapshot_size;for(const key of ['base','unavailable','teleport']){let override=key==='base'||!!next.toast[key];if(key!=='base')$('override_'+key).checked=override;setFont(key,next.toast[key]||next.toast.base);for(const control of $('font_'+key).querySelectorAll('input,select'))control.disabled=!override}for(const key of ['item_color','action_color','user_color'])$(key).value=next.toast[key];for(const key of ['ping_sound','error_sound']){let select=$(key),selected=next.toast[key];select.replaceChildren();let silent=document.createElement('option');silent.value='';silent.textContent='Silent';select.append(silent);for(const sound of next.sounds){let option=document.createElement('option');option.value=sound;option.textContent=sound;select.append(option)}select.value=selected}renderPreview()};
 const setSettingsWithoutToastToggle=window.setSettings;
-window.setSettings=next=>{setSettingsWithoutToastToggle(next);$('toasts_enabled').checked=next.toast.enabled};
+window.setSettings=next=>{setSettingsWithoutToastToggle(next);
+  $('macros_enabled').checked=next.macros.enabled;
+  $('macro_startup').replaceChildren(...next.macros.categories.map(name=>new Option(name,name)));
+  $('macro_startup').value=next.macros.startup;
+  $('macro_error').textContent=next.macros.error||'Only the selected category is active. Choose it in Macros on the title bar.';
+  $('toasts_enabled').checked=next.toast.enabled};
 for(const key of ['default_game','startup_action','deep_search_pages','notification_mode','notification_cooldown','retention'])$(key).onchange=()=>send(key,['deep_search_pages','notification_cooldown','retention'].includes(key)?Number($(key).value):$(key).value);
 for(const key of ['close_to_tray','always_on_top','teleport_anyway','copy_trade_regex','keep_sessions','restart_live','only_live'])$(key).onchange=()=>{if(key==='keep_sessions'){$('restart_live').disabled=!$(key).checked;$('only_live').disabled=!$(key).checked}send(key,$(key).checked)};
 $('startup_loadout').onchange=()=>send('startup_loadout',$('startup_loadout').value?Number($('startup_loadout').value):null);
-$('travel_hotkey').onkeydown=e=>{e.preventDefault();if(e.key==='Escape'){e.target.blur();return}const key=/^Key[A-Z]$/.test(e.code)?e.code.slice(3):/^Digit[0-9]$/.test(e.code)?e.code.slice(5):/^F([1-9]|1[0-2])$/.test(e.code)?e.code:null;if(!key||!(e.ctrlKey||e.shiftKey||e.altKey))return;send('travel_hotkey',[e.ctrlKey?'Ctrl':null,e.shiftKey?'Shift':null,e.altKey?'Alt':null,key].filter(Boolean).join('+'));e.target.blur()};
+$('macros_enabled').onchange=e=>send('macros_enabled',e.target.checked);
+$('macro_startup').onchange=e=>send('macro_startup',e.target.value);
+$('travel_hotkey').onfocus=()=>send('travel_record',true);
+$('travel_hotkey').onblur=()=>send('travel_record',false);
+window.addEventListener('blur',()=>$('travel_hotkey').blur());
+window.travelConflict=()=>{$('hotkey_status').textContent='That shortcut is already in use.';$('hotkey_status').style.color='#e69a8d'};
+$('travel_hotkey').onkeydown=e=>{e.preventDefault();if(e.repeat)return;if(e.key==='Escape'){e.target.blur();return}const key=/^Key[A-Z]$/.test(e.code)?e.code.slice(3):/^Digit[0-9]$/.test(e.code)?e.code.slice(5):/^F([1-9]|1[0-2])$/.test(e.code)?e.code:null;if(!key||!(e.ctrlKey||e.shiftKey||e.altKey))return;send('travel_hotkey',[e.ctrlKey?'Ctrl':null,e.shiftKey?'Shift':null,e.altKey?'Alt':null,key].filter(Boolean).join('+'));e.target.blur()};
 $('preview_enabled').onchange=()=>{previewEnabled=$('preview_enabled').checked;renderPreview()};$('preview_kind').onchange=renderPreview;
 for(const key of ['unavailable','teleport'])$('override_'+key).onchange=()=>{for(const control of $('font_'+key).querySelectorAll('input,select'))control.disabled=!$('override_'+key).checked;state.toast[key]=$('override_'+key).checked?font(key):null;saveToast()};
 for(const key of ['item_color','action_color','user_color','ping_sound','error_sound'])$(key).onchange=()=>{state.toast[key]=$(key).value;saveToast()};for(const button of document.querySelectorAll('[data-play]'))button.onclick=()=>{const sound=$(button.dataset.play).value;if(sound)send('sound_preview',sound)};

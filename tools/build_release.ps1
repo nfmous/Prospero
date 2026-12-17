@@ -15,6 +15,13 @@ try {
     Remove-Item Env:PROSPERO_UPDATER_PAYLOAD -ErrorAction SilentlyContinue
 }
 
+foreach ($binary in @('updater', 'prospero')) {
+    $inputs = Get-Content -LiteralPath (Join-Path $root "target\release\$binary.d") -Raw
+    if ($inputs -match '[/\\]dev[/\\]components[/\\]') {
+        throw "Release build of $binary includes local components. Packaging stopped."
+    }
+}
+
 New-Item -ItemType Directory -Force (Join-Path $root 'dist') | Out-Null
 Copy-Item (Join-Path $root 'target\release\prospero.exe') (Join-Path $root 'dist\Prospero.exe') -Force
 $oldUpdater = Join-Path $root 'dist\updater.exe'

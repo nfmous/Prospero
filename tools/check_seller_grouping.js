@@ -33,7 +33,7 @@ assert.ok(travelStart >= 0 && travelEnd > travelStart, 'Travel selection found')
 const cheapestListing = new Function('document', 'sellerName', 'directButton', 'listingPrice', 'unavailableListings', 'rates', `${script.slice(travelStart, travelEnd)};return cheapestListing`)(
   document, sellerName, () => ({}), row => ({ currency: 'chaos', amount: row.price }), new Set(), {}
 );
-assert.equal(cheapestListing(null, sellerGroups()[0].name).row.id, 'c');
+assert.equal(cheapestListing(sellerGroups()[0].name).row.id, 'c');
 rows.splice(2);
 assert.deepEqual(sellerGroups().map(group => group.name), ['Alice', 'Bob'], 'Ties keep search result order');
 console.log('Seller grouping and travel selection OK');

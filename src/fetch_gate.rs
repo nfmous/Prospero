@@ -8,6 +8,26 @@ pub fn script(id: usize) -> String {
       if (!nativeFetch) return;
       let sequence = Date.now() * 1000;
       const waiting = new Map();
+      // Some Trade2 rows have only a number and an unlabeled currency icon.
+      // Keep just the price by listing ID, reusing responses already fetched by the site.
+      const prices = new Map();
+      window.prosperoListingPrice = id => prices.get(id);
+      function readPrices(response) {
+        if (!response.ok || !response.url.startsWith('https://www.pathofexile.com/api/trade2/fetch/')) return;
+        response.clone().json().then(data => {
+          if (!Array.isArray(data?.result)) return;
+          let changed = false;
+          for (const row of data.result) {
+            const price = row?.listing?.price;
+            if (!row?.id || typeof price?.currency !== 'string' || !Number.isFinite(price.amount) || price.amount <= 0) continue;
+            prices.delete(row.id);
+            prices.set(row.id, {amount:price.amount, currency:price.currency});
+            if (prices.size > 512) prices.delete(prices.keys().next().value);
+            changed = true;
+          }
+          if (changed) window.dispatchEvent(new Event('prospero-prices'));
+        }).catch(() => {});
+      }
       window.prosperoFetchPermit = request => {
         const item = waiting.get(request);
         if (item) { waiting.delete(request); item.resolve(); }
@@ -30,6 +50,7 @@ pub fn script(id: usize) -> String {
         let response;
         try {
           response = await nativeFetch.apply(this, args);
+          try { readPrices(response); } catch (_) { /* Keep the site's response usable. */ }
           if (response.status === 429) {
             const seconds = Number(response.headers.get('Retry-After'));
             window.ipc.postMessage('fetch-retry:__ID__:' + (Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 300));

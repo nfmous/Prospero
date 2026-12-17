@@ -140,10 +140,15 @@ pub(crate) fn trade_stats(game:&str)->Vec<(String,String)>{
         .filter(|entry|entry.get("option").is_none())
         .filter_map(|entry|Some((entry.get("text")?.as_str()?.to_string(),entry.get("id")?.as_str()?.to_string()))).collect();
     if game!="poe2"{
-        let ids:std::collections::HashSet<&str>=stats.iter().map(|(_,id)|id.as_str()).collect();
+        let ids:std::collections::HashSet<String>=stats.iter().map(|(_,id)|id.clone()).collect();
         let aliases:Vec<(String,String)>=serde_json::from_str(include_str!("trade_stat_aliases_poe1.json")).unwrap_or_default();
         let aliases:Vec<_>=aliases.into_iter().filter(|(_,id)|ids.contains(id.as_str())).collect();
         stats.extend(aliases);
+        stats.extend([
+            ("Trigger a Socketed Spell when you Use a Skill, with a 8 second Cooldown".into(),"crafted.stat_3079007202".into()),
+            ("Spells Triggered this way have 150% more Cost".into(),"crafted.stat_3079007202".into()),
+            ("#% increased Rarity of Items found during Effect".into(),"crafted.stat_3251705960".into()),
+        ].into_iter().filter(|(_,id):&(String,String)|ids.contains(id.as_str())));
     }
     if let Ok(mut cache)=cache.lock(){cache.insert(game.into(),(Instant::now(),stats.clone()));}
     stats
@@ -315,9 +320,17 @@ fn selected_filters_prepared(item:&Value,selected:&[usize],stats:&[PreparedStat]
         let preferred=item["mod_groups"].get(*index).and_then(Value::as_str).or_else(||tagged_mod_group(line)).unwrap_or(if duplicated{"implicit"}else{"explicit"});
         let chosen=candidates.iter().find(|(id,_)|id.starts_with(&format!("{preferred}."))&&!seen.contains(id)).or_else(||candidates.iter().find(|(id,_)|!seen.contains(id)));
         if let Some((id,min))=chosen {seen.insert(id.clone());filters.push(stat_filter(id,*min));}
+        else if candidates.iter().any(|(id,_)|id=="crafted.stat_3079007202"&&seen.contains(id))
+            && line.trim_start_matches("{crafted}").trim()=="Spells Triggered this way have 150% more Cost" {}
         else{unmatched.push(*index)}
     }
     (filters,unmatched)
+}
+pub fn unmatched_modifiers(item:&Value)->Vec<usize>{
+    let Some(game)=item["game"].as_str().filter(|game|matches!(*game,"poe1"|"poe2")) else{return Vec::new()};
+    let stats=prepare_stats(&trade_stats(game));
+    if stats.is_empty(){return Vec::new()}
+    (0..item["mods"].as_array().map_or(0,Vec::len)).filter(|index|!selected_filters_prepared(item,&[*index],&stats).1.is_empty()).collect()
 }
 #[cfg(test)]
 fn selected_filters(item:&Value,selected:&[usize],stats:&[(String,String)])->(Vec<Value>,Vec<usize>){
@@ -576,6 +589,37 @@ pub fn regenerate(items:&mut [Value])->usize{
         let item=json!({"mods":["{crafted}+15% to Fire and Chaos Resistances"],"mod_groups":["crafted"]});
         let (filters,unmatched)=selected_filters(&item,&[0],&stats);
         assert!(unmatched.is_empty());assert_eq!(filters[0]["id"],"crafted.stat_378817135");assert_eq!(filters[0]["value"]["min"],12.0);
+    }
+    #[test] fn reported_crafted_wand_lines_share_one_trade_filter(){
+        let stats=vec![
+            ("Trigger a Socketed Spell when you Use a Skill, with a 8 second Cooldown".into(),"crafted.stat_3079007202".into()),
+            ("Spells Triggered this way have 150% more Cost".into(),"crafted.stat_3079007202".into()),
+        ];
+        let item=json!({"mods":["{crafted}Trigger a Socketed Spell when you Use a Skill, with a 8 second Cooldown","{crafted}Spells Triggered this way have 150% more Cost"],"mod_groups":["crafted","crafted"]});
+        let (filters,unmatched)=selected_filters(&item,&[0,1],&stats);
+        assert!(unmatched.is_empty());
+        assert_eq!(filters.len(),1);
+        assert_eq!(filters[0]["id"],"crafted.stat_3079007202");
+        assert!(filters[0].get("value").is_none());
+    }
+    #[test] fn reported_crafted_flask_rarity_uses_current_trade_wording(){
+        let stats=vec![("#% increased Rarity of Items found during Effect".into(),"crafted.stat_3251705960".into())];
+        let item=json!({"mods":["{crafted}30% increased Rarity of Items found during Effect"],"mod_groups":["crafted"]});
+        let (filters,unmatched)=selected_filters(&item,&[0],&stats);
+        assert!(unmatched.is_empty());
+        assert_eq!(filters[0]["id"],"crafted.stat_3251705960");
+        assert_eq!(filters[0]["value"]["min"],24.0);
+    }
+    #[test] #[ignore = "calls the live PoE trade stats API"] fn live_reported_modifiers_are_supported(){
+        let stats=trade_stats("poe1");
+        assert!(!stats.is_empty());
+        let wand=json!({"game":"poe1","base":"Opal Wand","mods":["{crafted}Trigger a Socketed Spell when you Use a Skill, with a 8 second Cooldown","{crafted}Spells Triggered this way have 150% more Cost"],"mod_groups":["crafted","crafted"]});
+        let flask=json!({"game":"poe1","base":"Silver Flask","mods":["{crafted}30% increased Rarity of Items found during Effect"],"mod_groups":["crafted"]});
+        assert!(unmatched_modifiers(&wand).is_empty());
+        assert!(unmatched_modifiers(&flask).is_empty());
+        let (wand_filters,wand_unmatched)=selected_filters(&wand,&[0,1],&stats);
+        assert!(wand_unmatched.is_empty());
+        assert_eq!(wand_filters.len(),1);
     }
     #[test] fn imports_core_stats_and_item_art(){
         let raw="Rarity: UNIQUE\nHeadhunter\nLeather Belt\nArmour: 123\nQuality: 20\nImplicits: 1\n+40 to maximum Life\n15% increased Strength";
