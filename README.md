@@ -8,6 +8,8 @@
 
 **[Download Prospero.exe for Windows](https://github.com/nfmous/Prospero/releases/latest/download/Prospero.exe)** · [Release notes](https://github.com/nfmous/Prospero/releases/latest) · [Report an issue](https://github.com/nfmous/Prospero/issues)
 
+[![Prospero’s trade workspace in a dark fantasy setting](docs/showcase/trade-overview.png)](docs/showcase/trade-overview.png)
+
 ## Start your first search
 
 1. Run **Prospero.exe** and choose an installation folder. The installer can add a Start menu shortcut and start Prospero with Windows. Trade pages use the [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
@@ -19,7 +21,7 @@ Already trading in Chrome, Edge, or Brave? The optional [browser extension](http
 
 ## Watch prices across searches
 
-Keep up to **32 sessions** open. The sidebar shows live status, unread activity, and prices as listings arrive. Give high-priority searches a distinctive sound, silence others, or set a cooldown for busy searches. Customize the in-game trade notifications under **Options**.
+Keep up to **32 sessions** open. The sidebar shows live status, unread activity, and prices as listings arrive. Give high-priority searches a distinctive sound, silence others, or set a cooldown for busy searches.
 
 Prospero uses hourly exchange data for the game and league you’re viewing. The rate above the session list shows how much one Divine is worth.
 
@@ -29,6 +31,8 @@ Prospero uses hourly exchange data for the game and league you’re viewing. The
 | PoE2 | Divine ↔ Exalted | At 300 Exalted per Divine, 1.5 Divine is 450 Exalted. |
 
 **Lowest** compares listings using the available rates. When a rate is missing, Prospero keeps the original asking price and skips comparisons it can’t make reliably. The rates are estimates, and the seller’s listed currency still applies.
+
+[![Prospero’s trade sessions and search results](docs/showcase/trade-sessions.png)](docs/showcase/trade-sessions.png)
 
 ## Find several items at one hideout
 
@@ -58,8 +62,6 @@ Trade shortcuts work while the game has focus. Keep Prospero open or minimized f
 
 **Loadouts** save searches you use together. Save the current search, checked sessions, or everything open. Give the loadout a name, category, icon, and color. Open it alongside your current sessions or replace them.
 
-Under **Options → Launch & window**, choose your starting game and whether to open a loadout, restore the last session, ask first, or start fresh. The **Sessions** settings control whether live searches restart automatically.
-
 ## Send chat messages from the game
 
 Open **Macros**, choose **+ Add Macro**, and type a message. With in-game chat closed, click its message button or press its assigned shortcut. Prospero brings the selected game forward, sends one message, and restores the clipboard unless you’ve copied something new.
@@ -71,6 +73,15 @@ Open **Macros**, choose **+ Add Macro**, and type a message. With in-game chat c
 - Sent rows dim and glow for **10 minutes** by default. **Next** marks the next unused message. You can resend a dimmed row at any time.
 
 Choose a startup category or disable sending entirely under **Options → Chat Macros**.
+
+## Personalize your workspace
+
+Open **Options** to choose what’s waiting for you at launch and how Prospero gets your attention while you play.
+
+| Startup and sessions | In-game trade notifications |
+| --- | --- |
+| [![Prospero settings against a golden nebula](docs/showcase/settings.png)](docs/showcase/settings.png) | [![Prospero’s trade toast settings panel](docs/showcase/trade-toasts.png)](docs/showcase/trade-toasts.png) |
+| Choose your starting game, open a saved loadout, restore your last session, or start fresh. You can also restart live searches automatically. | Preview trade messages, adjust fonts and colors, and pick separate sounds for updates and errors. |
 
 ## Updates and local data
 
